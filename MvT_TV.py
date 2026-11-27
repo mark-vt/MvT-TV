@@ -3108,15 +3108,16 @@ class SettingsDialog(tk.Toplevel):
             self.key_vars[action] = var
             ttk.Entry(key_frame, textvariable=var, width=16).grid(row=key_row, column=col * 2 + 1, padx=5, pady=2)
 
-        button_frame = ttk.Frame(frame)
-        button_frame.grid(
-            row=row, column=0, columnspan=3, pady=(12, 0), sticky="w"
-        )
+        # Keep the action buttons outside the canvas so only settings scroll.
+        button_frame = ttk.Frame(self, padding=(0, 8, 0, 8))
+        button_frame.pack(side="bottom", fill="x")
+        button_group = ttk.Frame(button_frame)
+        button_group.pack(anchor="center")
         ttk.Button(
-            button_frame, text="Abbrechen", command=self.destroy
+            button_group, text="Abbrechen", command=self.destroy
         ).pack(side="left", padx=(0, 4))
         ttk.Button(
-            button_frame, text="Speichern", command=self.save
+            button_group, text="Speichern", command=self.save
         ).pack(side="left", padx=4)
         # ESC closes the dialog without saving.
         self.bind("<Escape>", lambda _event: self.destroy())
