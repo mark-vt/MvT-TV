@@ -300,11 +300,19 @@ class SettingsDialog(tk.Toplevel):
         button_frame.pack(side="bottom", fill="x")
         button_group = ttk.Frame(button_frame)
         button_group.pack(anchor="center")
+        # Soft colours: red for cancel, green for save (slightly darker on hover/press).
+        style = ttk.Style(self)
+        for name, normal, active, pressed in (
+            ("Cancel.TButton", "#f6d5d5", "#f0c2c2", "#e6a9a9"),
+            ("Save.TButton", "#d5f0d5", "#c2e8c2", "#a9dca9"),
+        ):
+            style.configure(name, background=normal)
+            style.map(name, background=[("pressed", pressed), ("active", active)])
         ttk.Button(
-            button_group, text=tr("Text0219"), command=self.destroy
+            button_group, text=tr("Text0219"), command=self.destroy, style="Cancel.TButton"
         ).pack(side="left", padx=(0, 4))
         ttk.Button(
-            button_group, text=tr("Text0220"), command=self.save
+            button_group, text=tr("Text0220"), command=self.save, style="Save.TButton"
         ).pack(side="left", padx=4)
         # ESC closes the dialog without saving.
         self.bind("<Escape>", lambda _event: self.destroy())

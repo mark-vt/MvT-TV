@@ -25,6 +25,10 @@ from typing import Callable
 from mvt_common import tr
 
 
+# VLC rc volume scale: 256 = 100 % (unity gain), 512 = 200 %.
+VLC_VOLUME_PER_PERCENT = 2.56
+
+
 class VlcDisplay:
     """Control VLC's remote-control interface and embed its video in Tk."""
 
@@ -67,7 +71,8 @@ class VlcDisplay:
                f"--drawable-xid={window_id}", "--no-video-title-show",
                "--no-keyboard-events", "--no-mouse-events",
                "--file-caching=1000",
-               f"--volume={round(self.volume * 5.12)}", source]
+               # Volume comes from this program, not from VLC's saved setting.
+               "--no-volume-save", source]
         self.log("[vlc] " + " ".join(cmd), flush=True)
         self.process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL,
@@ -86,6 +91,8 @@ class VlcDisplay:
         if self.sock is None:
             self.stop()
             raise RuntimeError(tr("Text0137"))
+        # VLC 3 has no --volume start option; set it through the rc interface.
+        self.set_volume(self.volume)
         self.poll_thread = threading.Thread(target=self._poll, name="MvT-TV-vlc-poll", daemon=True)
         self.poll_thread.start()
 
@@ -251,7 +258,7 @@ class VlcDisplay:
     # Purpose: Set the playback volume in percent.
     def set_volume(self, volume: int) -> None:
         self.volume = max(0, min(100, int(volume)))
-        self.command("volume", str(round(self.volume * 5.12)))
+        self.command("volume", str(round(self.volume * VLC_VOLUME_PER_PERCENT)))
 
     # Inputs: amount.
     # Returns: None.

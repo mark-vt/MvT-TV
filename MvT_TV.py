@@ -1037,10 +1037,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return self.adaptive_cfg["target"]
         return 2.0
 
+    # VLC reports whole seconds and keeps about 2-5 s of its own cache behind
+    # the newest data, so it needs a wider band before it counts as timeshift.
     # Inputs: none.
     # Returns: float.
     # Purpose: Distance to the live edge above which playback counts as timeshift.
     def _live_threshold(self) -> float:
+        if isinstance(self.mpv, VlcDisplay):
+            return max(8.0, self._live_margin() + 6.0)
         return max(5.0, self._live_margin() + 3.0)
 
     # Relate the player timeline to the timeshift index. While playing at the
