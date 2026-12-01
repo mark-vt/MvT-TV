@@ -253,6 +253,12 @@ class VlcDisplay:
     def get_cache_end(self) -> float | None:
         return None
 
+    # Inputs: none.
+    # Returns: float | None.
+    # Purpose: VLC does not report its PTS base; unknown (no keyframe alignment).
+    def get_pts_offset(self) -> float | None:
+        return None
+
     # Inputs: volume.
     # Returns: None.
     # Purpose: Set the playback volume in percent.

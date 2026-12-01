@@ -12,6 +12,7 @@ TV-Player for TVHeadend, Kathrein EXIP 418 (SAT>IP) or a local DVB-S/S2 adapter 
 - When the RAM phase is full, the RAM content is copied once to a file in the *Timeshift-Verzeichnis*, new data goes directly to that file, and the RAM is released.
 - The file is a ring of *Timeshift-Ringpuffer auf Datenträger (GB)*: when it is full, writing restarts at its beginning and the oldest history is overwritten.
 - The player reads one virtual, growing file (`$XDG_RUNTIME_DIR/MvT_TV/fuse-<pid>/timeshift.ts`) for the whole session, so the RAM-to-disk switch does not interrupt playback.
+- With mpv, every jump (seek, back to live) lands exactly on an I-frame: the time index records the PTS of each video random access point, so decoding never starts from a P/B-frame.
 - A channel change starts a new session; closing the program deletes the whole timeshift.
 - RAM pages may be swapped out. If the first gigabytes must never reach the SSD, disable swap or configure it accordingly; the program does not change the swap settings.
 

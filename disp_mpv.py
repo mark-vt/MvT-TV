@@ -28,7 +28,7 @@ from mvt_common import tr
 # Properties that are kept up to date through "observe_property".
 _OBSERVED = (
     "time-pos", "playback-time", "pause", "duration", "demuxer-cache-time",
-    "demuxer-cache-idle", "paused-for-cache", "eof-reached",
+    "demuxer-cache-idle", "paused-for-cache", "eof-reached", "demuxer-start-time",
 )
 # mpv events that are forwarded to the application callback.
 _FORWARDED_EVENTS = ("file-loaded", "playback-restart", "seek", "end-file")
@@ -365,6 +365,13 @@ class MpvDisplay:
     # Purpose: Return the timestamp of the newest data read by the demuxer.
     def get_cache_end(self) -> float | None:
         value = self.props.get("demuxer-cache-time")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    # Inputs: none.
+    # Returns: float | None.
+    # Purpose: Stream PTS (seconds) of player time 0: PTS = position + this value.
+    def get_pts_offset(self) -> float | None:
+        value = self.props.get("demuxer-start-time")
         return float(value) if isinstance(value, (int, float)) else None
 
     # Inputs: volume.

@@ -25,6 +25,7 @@ Requirements:
 from __future__ import annotations
 
 import configparser
+import math
 import queue
 import re
 import shutil
@@ -53,6 +54,9 @@ from win_geometry import WindowGeometryMixin, ToolTip
 from win_info import InfoWindowsMixin
 from win_settings import SettingsDialog
 
+
+# Largest shift of a seek target to reach an I-frame (longest expected GOP).
+KEYFRAME_MAX_SHIFT = 10.0
 
 _SCRIPT_PATH = Path(__file__).absolute()
 _INVOCATION_PATH = Path(sys.argv[0]).absolute()
@@ -1104,6 +1108,31 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         first = session.index.first()
         return None if first is None else first.time + self.ts_offset + 1.0
 
+    # Inputs: target, not_before.
+    # Returns: float.
+    # Purpose: Move a seek target (player time) onto the start of an I-frame
+    #          so that mpv never starts decoding from a P/B-frame. Normally the
+    #          keyframe at or before the target; the one after it if that would
+    #          not be later than not_before (forward seek, oldest data).
+    def _keyframe_target(self, target: float, not_before: float | None = None) -> float:
+        player, session = self.mpv, self.session
+        if player is None or session is None or session.index is None:
+            return target
+        offset = player.get_pts_offset()
+        if offset is None:
+            return target
+        index = session.index
+        keyframe = index.keyframe_near(target + offset)
+        if keyframe is None or (not_before is not None and keyframe - offset <= not_before):
+            keyframe = index.keyframe_near(target + offset, after=True)
+        if keyframe is None or abs(keyframe - offset - target) > KEYFRAME_MAX_SHIFT:
+            return target
+        # Round up to whole ms (the seek command keeps 3 decimals), so the
+        # target never falls just before the I-frame.
+        aligned = math.ceil((keyframe - offset) * 1000.0) / 1000.0
+        dprint(f"[Seek] Ziel {target:.3f} s -> I-Frame {aligned:.3f} s", flush=True)
+        return aligned
+
     # Inputs: none.
     # Returns: float | None.
     # Purpose: Seconds between playback and the live edge.
@@ -1234,7 +1263,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return
         live, position = self._live_position(), self.mpv.get_position()
         if live is not None and position is not None and live - position > self._live_margin() + 1.0:
-            self.mpv.seek_absolute(live - self._live_margin())
+            self.mpv.seek_absolute(self._keyframe_target(live - self._live_margin(), position))
             self.last_seek = time.monotonic()
         if self.paused:
             self.mpv.resume()
@@ -1414,6 +1443,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if at_start:
             # mpv reads negative absolute positions as "from the end".
             target = oldest if oldest is not None else 0.0
+        target = self._keyframe_target(target, position if seconds > 0 else oldest)
         self.mpv.seek_absolute(target)
         self.last_seek = time.monotonic()
         lag = None if live is None else max(0.0, live - target)

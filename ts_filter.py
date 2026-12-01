@@ -22,6 +22,8 @@ TS_PACKET_SIZE = 188
 TS_SYNC_BYTE = 0x47
 PCR_HZ = 27_000_000
 PCR_WRAP = (1 << 33) * 300
+PTS_HZ = 90_000
+PTS_WRAP = 1 << 33
 
 
 # Inputs: value, packet_size.
@@ -81,6 +83,41 @@ class TSIndex:
         self.last_pcr: int | None = None
         self.wrap_offset = 0
         self.keyframe_pending = False
+        # Random access points of the video (spec 12.4): PTS in seconds
+        # (33 bit wrap removed) and byte position, used to align seeks.
+        self.keyframe_pts: list[float] = []
+        self.keyframe_positions: list[int] = []
+        self.last_keyframe_pts: int | None = None
+        self.pts_wrap_offset = 0
+
+    # Inputs: position, pts.
+    # Returns: None.
+    # Purpose: Record a video random access point (start of an I-frame).
+    def add_keyframe(self, position: int, pts: int) -> None:
+        if self.last_keyframe_pts is not None and pts < self.last_keyframe_pts - PTS_WRAP // 2:
+            self.pts_wrap_offset += PTS_WRAP
+        self.last_keyframe_pts = pts
+        seconds = (pts + self.pts_wrap_offset) / PTS_HZ
+        with self.lock:
+            # A PTS jump backwards (splice) starts a new time line; older
+            # keyframes cannot be ordered against it any more.
+            if self.keyframe_pts and seconds <= self.keyframe_pts[-1]:
+                self.keyframe_pts.clear()
+                self.keyframe_positions.clear()
+            self.keyframe_pts.append(seconds)
+            self.keyframe_positions.append(position)
+
+    # Inputs: pts_seconds, after.
+    # Returns: float | None.
+    # Purpose: PTS (seconds) of the last keyframe at or before the given PTS,
+    #          or with after=True of the first keyframe at or after it.
+    def keyframe_near(self, pts_seconds: float, after: bool = False) -> float | None:
+        with self.lock:
+            if after:
+                pos = bisect.bisect_left(self.keyframe_pts, pts_seconds)
+                return self.keyframe_pts[pos] if pos < len(self.keyframe_pts) else None
+            pos = bisect.bisect_right(self.keyframe_pts, pts_seconds) - 1
+            return self.keyframe_pts[pos] if pos >= 0 else None
 
     # Inputs: position, pcr, pts, keyframe.
     # Returns: None.
@@ -121,6 +158,10 @@ class TSIndex:
                 drop += 1
             if drop:
                 del self.entries[:drop]
+            drop = bisect.bisect_left(self.keyframe_positions, min_position)
+            if drop:
+                del self.keyframe_pts[:drop]
+                del self.keyframe_positions[:drop]
 
     # Inputs: none.
     # Returns: TSIndexEntry | None.
@@ -300,6 +341,8 @@ class TSFilter:
             self.video_pid = pid
             self.last_pts = (((buf[p] >> 1) & 0x07) << 30 | buf[p + 1] << 22
                              | (buf[p + 2] >> 1) << 15 | buf[p + 3] << 7 | buf[p + 4] >> 1)
+            if flags & 0x40:
+                self.index.add_keyframe(self.out_position + len(out), self.last_pts)
         if flags & 0x10 and adaptation_len >= 7:
             if self.pcr_pid is None:
                 self.pcr_pid = pid

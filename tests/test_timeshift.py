@@ -202,6 +202,34 @@ class TSFilterTest(unittest.TestCase):
         ts_filter, _out, _found = self.run_filter(tsf.ProgramInfo(pids={0x101}), stream)
         self.assertEqual(ts_filter.cc_errors, 1)
 
+    def test_index_records_keyframes_with_pts_and_position(self) -> None:
+        def video_pes(pts: int, keyframe: bool, cc: int) -> bytes:
+            adaptation = bytes((1, 0x40 if keyframe else 0x00))
+            pts_bytes = bytes((0x21 | ((pts >> 29) & 0x0E), (pts >> 22) & 0xFF, ((pts >> 14) & 0xFE) | 1,
+                               (pts >> 7) & 0xFF, ((pts << 1) & 0xFE) | 1))
+            payload = bytes((0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5)) + pts_bytes
+            packet = bytes((0x47, 0x41, 0x01, 0x30 | cc)) + adaptation + payload
+            return packet + b"\xff" * (PKT - len(packet))
+
+        wrap = 1 << 33
+        frames = [(wrap - 90_000, True), (wrap - 45_000, False), (45_000, True), (90_000, False)]
+        stream = packets(0, 2, 0x101) + b"".join(
+            video_pes(pts, key, cc + 2) for cc, (pts, key) in enumerate(frames))
+        index = tsf.TSIndex()
+        ts_filter = tsf.TSFilter(lambda _block: None, index=index)
+        ts_filter.configure(tsf.ProgramInfo(pids={0x101}))
+        ts_filter.feed(stream)
+        ts_filter.stop()
+        first = (wrap - 90_000) / 90_000
+        second = (wrap + 45_000) / 90_000
+        self.assertEqual(index.keyframe_pts, [first, second])
+        self.assertEqual(index.keyframe_positions, [2 * PKT, 4 * PKT])
+        self.assertEqual(index.keyframe_near(second - 0.1), first)
+        self.assertEqual(index.keyframe_near(first + 0.1, after=True), second)
+        self.assertIsNone(index.keyframe_near(first - 0.1))
+        index.prune(3 * PKT)
+        self.assertEqual(index.keyframe_pts, [second])
+
 
 @unittest.skipUnless(os.path.exists("/dev/fuse"), "FUSE not available")
 class VirtualTSFileTest(unittest.TestCase):
