@@ -241,6 +241,10 @@ class InfoWindowsMixin:
             try:
                 image = tk.PhotoImage(file=str(logo))
                 image = self._scaled_logo(image, 180)
+                # The overlay has a fixed logo ceiling, independent of UI zoom.
+                shrink = max(1, (max(image.width(), image.height()) + 199) // 200)
+                if shrink > 1:
+                    image = image.subsample(shrink)
                 label_logo = tk.Label(frame, image=image, background=self.logo_background())
                 label_logo.image = image
                 label_logo.grid(row=0, column=0, rowspan=3, padx=(0, 14), sticky="n")
@@ -252,10 +256,18 @@ class InfoWindowsMixin:
         # The station name is passed as plain text: a local StringVar would be
         # garbage-collected after this method returns and the label would turn empty.
         clock_font = zoom_font("Sans", 18, "bold")
-        ttk.Label(frame, textvariable=clock, font=clock_font).grid(row=0, column=1, sticky="w")
+        ttk.Label(frame, textvariable=clock, font=clock_font, foreground="#0000CD").grid(
+            row=0, column=1, sticky="w",
+        )
         ttk.Label(frame, text=service_name, font=clock_font).grid(row=0, column=2, sticky="w", padx=(20, 0))
-        self._add_event_line(frame, 1, tr("Text0100"), current)
-        self._add_event_line(frame, 3, tr("Text0101"), following)
+        progress = None
+        if current:
+            duration = (current["end"] - current["start"]).total_seconds()
+            if duration > 0:
+                elapsed = (now - current["start"]).total_seconds()
+                progress = max(0, min(100, int(elapsed * 100 / duration)))
+        self._add_event_line(frame, 1, tr("Text0100"), current, progress)
+        self._add_event_line(frame, 4, tr("Text0101"), following)
         self._update_overlay_clock(clock)
 
         self.root.update_idletasks()
@@ -331,7 +343,7 @@ class InfoWindowsMixin:
         text_frame.rowconfigure(0, weight=1)
         info_text = tk.Text(
             text_frame, wrap="word", width=88, height=20,
-            font=zoom_font("Sans", 12), padx=10, pady=8,
+            font=zoom_font("Sans", 15), padx=10, pady=8,
             background="#181818", foreground="#eeeeee",
             insertbackground="#eeeeee", relief="flat", borderwidth=0,
             spacing1=2, spacing3=5,
@@ -415,13 +427,18 @@ class InfoWindowsMixin:
     # Inputs: parent, row, label, event.
     # Returns: None.
     # Purpose: Add one programme detail and its label to the information window.
-    def _add_event_line(self, parent: tk.Misc, row: int, label: str, event: object) -> None:
+    def _add_event_line(self, parent: tk.Misc, row: int, label: str, event: object,
+                        progress: int | None = None) -> None:
         if not event:
             text = tr("Text0110")
         else:
             text = f"{event['start'].strftime('%H:%M')} – {event['end'].strftime('%H:%M')}   {event['title']}"
         ttk.Label(parent, text=label, width=8, font=zoom_font("Sans", 10, "bold")).grid(row=row, column=1, sticky="w")
         ttk.Label(parent, text=text, font=zoom_font("Sans", 17)).grid(row=row, column=2, sticky="w", padx=(20, 0))
+        if progress is not None:
+            ttk.Label(parent, text=f"{progress} %", font=zoom_font("Sans", 14)).grid(
+                row=row + 1, column=1, sticky="w", pady=(0, 4),
+            )
         if event:
             short_description = str(event.get("short_description", "")).strip()
             if short_description:

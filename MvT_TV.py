@@ -271,6 +271,20 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(APP_NAME)
+        icon_dir = next(
+            (directory / "icons" for directory in (RESOURCE_DIR, _TARGET_DIR)
+             if (directory / "icons" / "icon_512.png").is_file()),
+            None,
+        )
+        self._window_icons: list[tk.PhotoImage] = []
+        if icon_dir is not None:
+            for filename in ("icon__32.png", "icon__64.png", "icon_128.png",
+                             "icon_256.png", "icon_512.png"):
+                path = icon_dir / filename
+                if path.is_file():
+                    self._window_icons.append(tk.PhotoImage(file=str(path)))
+            if self._window_icons:
+                self.root.iconphoto(True, *self._window_icons)
 
         self.config = Config(CFG_FILE)
         mvt_common.DEBUG_CLI = self.config.get("debug_cli").lower() == "true"
