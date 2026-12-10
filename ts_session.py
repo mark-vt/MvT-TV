@@ -21,8 +21,8 @@ from typing import Callable
 import mvt_common
 from mvt_common import ByteQueue, tr
 from ts_filter import ProgramInfo, TSFilter, TSIndex
-from ts_fuse import VirtualTSFile
 from ts_storage import HybridStorage, StorageMode, TimeShiftConfig
+from ts_stream import LocalStreamServer
 
 
 class SessionState(Enum):
@@ -155,22 +155,34 @@ class TimeShiftSession:
 
 
 class TimeShiftManager:
-    """Owns the virtual file and guarantees exactly one active session."""
+    """Owns the local stream server and exactly one active session."""
 
-    # Inputs: mount_root.
+    # Inputs: none.
     # Returns: None.
     # Purpose: Create the object and set up the values and resources it needs.
-    def __init__(self, mount_root: Path) -> None:
-        self.vfile = VirtualTSFile(mount_root)
+    def __init__(self) -> None:
+        self.stream = LocalStreamServer()
         self.session: TimeShiftSession | None = None
         self.cleaned_directories: set[Path] = set()
 
     # Inputs: none.
-    # Returns: Path.
-    # Purpose: Path of the playback source for the player.
+    # Returns: str.
+    # Purpose: URL of the selected point in the active timeshift stream.
     @property
-    def source_path(self) -> Path:
-        return self.vfile.path
+    def source_url(self) -> str:
+        session = self.session
+        if session is None:
+            raise RuntimeError("Kein aktiver Timeshift-Stream")
+        return self.stream.source_url(session.session_id, 0)
+
+    # Inputs: position.
+    # Returns: str.
+    # Purpose: URL of a selected byte position in the active stream.
+    def stream_url(self, position: int) -> str:
+        session = self.session
+        if session is None:
+            raise RuntimeError("Kein aktiver Timeshift-Stream")
+        return self.stream.source_url(session.session_id, position)
 
     # Inputs: directory.
     # Returns: None.
@@ -189,7 +201,6 @@ class TimeShiftManager:
             stale += [directory / name for name in ("live.m3u8", "live.m3u8.tmp", "tsplay.m3u8")]
             stale += directory.glob("tssnap*.m3u8")
             stale.append(directory / "mpv_native_cache")
-        stale.append(Path("/dev/shm") / mvt_common.APP_NAME)
 
         def remove() -> None:
             for path in stale:
@@ -210,7 +221,6 @@ class TimeShiftManager:
                       config: TimeShiftConfig,
                       on_pids: Callable[[set[int]], None] | None = None) -> TimeShiftSession:
         self.stop_session()
-        self.vfile.mount()
         self._cleanup_directory(config.disk_path.parent)
         session_id = uuid.uuid4().hex[:12]
         config = replace(config, disk_path=config.disk_path.parent / f"{mvt_common.APP_NAME}-timeshift-{session_id}.ts")
@@ -220,21 +230,21 @@ class TimeShiftManager:
         )
         session.start(program_info)
         self.session = session
-        self.vfile.attach(session.storage)
+        self.stream.attach(session.session_id, session.storage)
         return session
 
     # Inputs: wait.
     # Returns: None.
-    # Purpose: End the active session (the virtual file becomes empty).
+    # Purpose: End the active session and detach the stream source.
     def stop_session(self, wait: bool = False) -> None:
         session, self.session = self.session, None
-        self.vfile.attach(None)
+        self.stream.attach(None, None)
         if session is not None:
             session.stop(wait=wait)
 
     # Inputs: none.
     # Returns: None.
-    # Purpose: Program end: remove all timeshift data and unmount FUSE.
+    # Purpose: Program end: remove all timeshift data and stop the stream server.
     def shutdown(self) -> None:
         self.stop_session(wait=True)
-        self.vfile.unmount()
+        self.stream.close()

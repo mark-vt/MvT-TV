@@ -10,7 +10,7 @@ The program:
   * receives the MPEG-TS (SAT>IP RTSP/RTP, TVHeadend HTTP or /dev/dvb),
   * filters the selected programme and stores it in the timeshift:
     first in RAM (memfd), then in a ring file on disk,
-  * presents the timeshift as one growing virtual file (FUSE) to the player,
+  * streams the selected timeshift position to the player over loopback HTTP,
   * displays the result in an embedded mpv (disp_mpv.py) or VLC (disp_vlc.py),
   * records another programme independently of the timeshift,
   * provides keyboard and Tk controls,
@@ -19,13 +19,11 @@ The program:
 Requirements:
   - mpv (or VLC)
   - python3-tk
-  - pyfuse3 (with trio) and fusermount3 (FUSE 3)
 """
 
 from __future__ import annotations
 
 import configparser
-import math
 import queue
 import re
 import shutil
@@ -46,7 +44,7 @@ from inp_tuner import ReceiverLease, ThreadedConsumer, TunerManager
 from inp_tvh import open_tvh_url
 from mvt_common import dprint, tr
 from rec_recorder import Recorder, RecordingStopDialog
-from ts_filter import ProgramInfo
+from ts_filter import PTS_HZ, PTS_WRAP, ProgramInfo
 from ts_session import SessionState, TimeShiftManager, TimeShiftSession
 from ts_storage import TimeShiftConfig, mem_available_bytes
 from win_chlist import ChannelListMixin
@@ -329,8 +327,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.view_mode = "live"
         self.adaptive_cfg: dict[str, float] | None = None
         self.pause_started = 0.0
-        # mpv timeline seconds minus timeshift index seconds (see _calibrate).
-        self.ts_offset: float | None = None
+        self.stream_base_pts: float | None = None
         self.player_restarts = 0
         self.watch_after_id: str | None = None
         self.no_data_after_id: str | None = None
@@ -801,12 +798,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
 
         self.start_channel(self.channel_index)
 
-    # Stop playback and the timeshift session while keeping the application
-    # window open. A running recording is independent and continues.
-    # Inputs: wait_cleanup.
+    # Stop the timeshift session while keeping the application window open.
+    # A running recording is independent and continues. Channel changes may
+    # preserve the player process until its replacement stream is ready.
+    # Inputs: wait_cleanup, preserve_player.
     # Returns: None.
     # Purpose: Stop the relevant player or service and release its resources.
-    def stop(self, wait_cleanup: bool = False) -> None:
+    def stop(self, wait_cleanup: bool = False, preserve_player: bool = False) -> None:
         self.running = False
         self.paused = False
         self.view_mode = "live"
@@ -823,7 +821,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.close_program_info()
 
         # Spec 9.3/9.4: player first, then the source, then the session.
-        if self.mpv:
+        if self.mpv and not preserve_player:
             self.mpv.stop()
             self.mpv = None
         if self.live_lease:
@@ -848,7 +846,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             # unless the application is closing.
             self.timeshift.stop_session(wait=wait_cleanup)
         self.session = None
-        self.ts_offset = None
+        self.stream_base_pts = None
         self.reported_problems.clear()
         self.last_received = -1
         self.reported_cc_errors = 0
@@ -932,7 +930,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return
 
         channel = self.channels[index]
-        self.stop()
+        self.stop(preserve_player=self.mpv is not None and self.mpv.alive())
         t_switch = time.monotonic()
 
         try:
@@ -942,7 +940,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 raise RuntimeError(tr("Text0026", player=player_kind, path=player_path))
 
             if self.timeshift is None:
-                self.timeshift = TimeShiftManager(TimeShiftConfig().mount_path)
+                self.timeshift = TimeShiftManager()
             ts_config, storage_note = self._timeshift_config()
             lease_holder: list[ReceiverLease] = []
             self.session = self.timeshift.start_session(
@@ -1008,25 +1006,43 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             title = tr(titles.get(self.config.get("source_mode").lower(), "Text0029"))
             messagebox.showerror(title, str(exc), parent=self.root)
 
-    # Start the player on the virtual timeshift file.
+    # Start the player on the local timeshift stream.
     # Inputs: none.
     # Returns: None.
     # Purpose: Create the configured display backend and open the timeshift source.
     def _start_player(self) -> None:
-        assert self.timeshift is not None
+        assert self.timeshift is not None and self.session is not None
         player_kind = self.config.get("player").lower()
         player_path = self.config.get("vlc_path" if player_kind == "vlc" else "mpv_path")
-        player_class = VlcDisplay if player_kind == "vlc" else MpvDisplay
-        self.mpv = player_class(player_path, int(self.config.get("volume")),
-                                default_ipc_path(APP_NAME), log=dprint)
-        self.mpv.set_event_callback(lambda event, _message: dprint(f"[{self.mpv.name if self.mpv else '?'}] {event}", flush=True))
-        self.video_frame.update_idletasks()
-        self.mpv.start(
-            self.video_frame.winfo_id(), str(self.timeshift.source_path),
-            probe_s=float(self.config.get("probe_s").replace(",", ".") or 2),
-            adaptive=self.adaptive_cfg,
+        index = self.session.index
+        latest = index.last_keyframe() if index is not None else None
+        start = (
+            index.keyframe_entry(latest[0] - self._live_margin())
+            if index is not None and latest is not None else None
         )
-        self.ts_offset = None
+        start = start or (index.first_keyframe() if index is not None else None) or (0.0, 0)
+        source = self.timeshift.stream_url(start[1])
+        self.stream_base_pts = start[0]
+        if self.mpv is not None and self.mpv.alive():
+            self.mpv.replace_source(source)
+            self.mpv.resume()
+        else:
+            if self.mpv is not None:
+                self.mpv.stop()
+            player_class = VlcDisplay if player_kind == "vlc" else MpvDisplay
+            self.mpv = player_class(player_path, int(self.config.get("volume")),
+                                    default_ipc_path(APP_NAME), log=dprint)
+            self.mpv.set_event_callback(
+                lambda event, _message: dprint(
+                    f"[{self.mpv.name if self.mpv else '?'}] {event}", flush=True,
+                )
+            )
+            self.video_frame.update_idletasks()
+            self.mpv.start(
+                self.video_frame.winfo_id(), source,
+                probe_s=float(self.config.get("probe_s").replace(",", ".") or 2),
+                adaptive=self.adaptive_cfg,
+            )
         self.last_seek = time.monotonic()
 
     # Show buffer reserve and playback speed in the status line while live.
@@ -1066,95 +1082,96 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return max(8.0, self._live_margin() + 6.0)
         return max(5.0, self._live_margin() + 3.0)
 
-    # Relate the player timeline to the timeshift index. While playing at the
-    # live edge, the newest demuxed timestamp equals the newest stored data.
     # Inputs: none.
-    # Returns: None.
-    # Purpose: Keep the offset between player time and index time up to date.
-    def _calibrate(self) -> None:
-        player, session = self.mpv, self.session
-        if player is None or session is None or session.index is None:
-            return
-        last = session.index.last()
-        if last is None:
-            return
-        if not isinstance(player, MpvDisplay):
-            # VLC starts its timeline at the beginning of the file.
-            if self.ts_offset is None:
-                first = session.index.first()
-                self.ts_offset = -(first.time if first else 0.0)
-            return
-        if self.paused or time.monotonic() - self.last_seek < 3.0:
-            return
-        end, position = player.get_cache_end(), player.get_position()
-        if end is None or position is None:
-            return
-        readahead = self.adaptive_cfg["cap"] if self.adaptive_cfg else 10.0
-        # Below the read-ahead limit the demuxer waits at the end of the data.
-        if end - position < readahead - 2.0:
-            age = min(1.0, max(0.0, time.time() - last.wall))
-            offset = end - (last.time + age)
-            if self.ts_offset is None or abs(offset - self.ts_offset) > 5.0:
-                self.ts_offset = offset
-            else:
-                self.ts_offset += 0.2 * (offset - self.ts_offset)
+    # Returns: float | None.
+    # Purpose: Absolute PTS at the current playback point.
+    def _playback_position(self) -> float | None:
+        player = self.mpv
+        if player is None:
+            return None
+        position = player.get_position()
+        if position is None:
+            return None
+        if isinstance(player, MpvDisplay):
+            pts_offset = player.get_pts_offset()
+            if pts_offset is not None:
+                return pts_offset + position
+        return None if self.stream_base_pts is None else self.stream_base_pts + position
 
     # Inputs: none.
     # Returns: float | None.
-    # Purpose: Live edge in player time (None while unknown).
+    # Purpose: Most recent indexed PTS, projected to the current live edge.
     def _live_position(self) -> float | None:
         session = self.session
-        if session is None or session.index is None or self.ts_offset is None:
+        if session is None or session.index is None:
             return None
-        last = session.index.last()
+        index = session.index
+        if session.storage is not None:
+            index.prune(session.storage.snapshot().valid_start)
+        last = index.last()
         if last is None:
             return None
-        return last.time + self.ts_offset + min(1.0, max(0.0, time.time() - last.wall))
+        latest_keyframe = index.last_keyframe()
+        if last.pts is None:
+            return None if latest_keyframe is None else latest_keyframe[0]
+        pts = last.pts / PTS_HZ
+        if latest_keyframe is not None:
+            wrap_seconds = PTS_WRAP / PTS_HZ
+            pts += round((latest_keyframe[0] - pts) / wrap_seconds) * wrap_seconds
+        return pts + min(1.0, max(0.0, time.time() - last.wall))
 
     # Inputs: none.
     # Returns: float | None.
-    # Purpose: Oldest position still held by the timeshift, in player time.
+    # Purpose: Oldest keyframe PTS still held by the timeshift.
     def _oldest_position(self) -> float | None:
         session = self.session
-        if session is None or session.index is None or self.ts_offset is None:
+        if session is None or session.index is None:
             return None
         if session.storage is not None:
             session.index.prune(session.storage.snapshot().valid_start)
-        first = session.index.first()
-        return None if first is None else first.time + self.ts_offset + 1.0
+        first = session.index.first_keyframe()
+        return None if first is None else first[0]
 
     # Inputs: target, not_before.
-    # Returns: float.
-    # Purpose: Move a seek target (player time) onto the start of an I-frame
-    #          so that mpv never starts decoding from a P/B-frame. Normally the
-    #          keyframe at or before the target; the one after it if that would
-    #          not be later than not_before (forward seek, oldest data).
-    def _keyframe_target(self, target: float, not_before: float | None = None) -> float:
-        player, session = self.mpv, self.session
-        if player is None or session is None or session.index is None:
-            return target
-        offset = player.get_pts_offset()
-        if offset is None:
-            return target
-        index = session.index
-        keyframe = index.keyframe_near(target + offset)
-        if keyframe is None or (not_before is not None and keyframe - offset <= not_before):
-            keyframe = index.keyframe_near(target + offset, after=True)
-        if keyframe is None or abs(keyframe - offset - target) > KEYFRAME_MAX_SHIFT:
-            return target
-        # Round up to whole ms (the seek command keeps 3 decimals), so the
-        # target never falls just before the I-frame.
-        aligned = math.ceil((keyframe - offset) * 1000.0) / 1000.0
-        dprint(f"[Seek] Ziel {target:.3f} s -> I-Frame {aligned:.3f} s", flush=True)
-        return aligned
+    # Returns: tuple[float, int] | None.
+    # Purpose: Select the indexed I-frame and byte position for a stream seek.
+    def _keyframe_target(self, target: float,
+                         not_before: float | None = None) -> tuple[float, int] | None:
+        session = self.session
+        if session is None or session.index is None:
+            return None
+        if session.storage is not None:
+            session.index.prune(session.storage.snapshot().valid_start)
+        keyframe = session.index.keyframe_entry(target)
+        if keyframe is None or (not_before is not None and keyframe[0] <= not_before):
+            keyframe = session.index.keyframe_entry(target, after=True)
+        if keyframe is None or abs(keyframe[0] - target) > KEYFRAME_MAX_SHIFT:
+            return None
+        dprint(f"[Seek] Ziel {target:.3f} s -> I-Frame {keyframe[0]:.3f} s", flush=True)
+        return keyframe
+
+    # Inputs: keyframe.
+    # Returns: bool.
+    # Purpose: Reopen the local stream at an indexed position without restarting the player.
+    def _set_stream_position(self, keyframe: tuple[float, int]) -> bool:
+        if self.mpv is None or self.timeshift is None:
+            return False
+        try:
+            source = self.timeshift.stream_url(keyframe[1])
+            self.mpv.replace_source(source)
+        except (RuntimeError, ValueError) as exc:
+            dprint(f"[Seek] Streamwechsel fehlgeschlagen: {exc}", flush=True)
+            self.status_var.set(str(exc))
+            return False
+        self.stream_base_pts = keyframe[0]
+        self.last_seek = time.monotonic()
+        return True
 
     # Inputs: none.
     # Returns: float | None.
     # Purpose: Seconds between playback and the live edge.
     def _lag(self) -> float | None:
-        if self.mpv is None:
-            return None
-        live, position = self._live_position(), self.mpv.get_position()
+        live, position = self._live_position(), self._playback_position()
         if live is None or position is None:
             return None
         return max(0.0, live - position)
@@ -1193,7 +1210,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Runs every second while a channel is playing.
     # Inputs: none.
     # Returns: None.
-    # Purpose: Track the live distance, supervise player, FUSE, source and storage.
+    # Purpose: Track the live distance, supervise player, stream and storage.
     def _playback_watch(self) -> None:
         self.watch_after_id = None
         if not self.running:
@@ -1201,7 +1218,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         session = self.session
         if session is not None:
             session.refresh()
-        if self.timeshift is not None and not (self.timeshift.vfile.thread and self.timeshift.vfile.thread.is_alive()):
+        if self.timeshift is not None and not self.timeshift.stream.is_alive:
             self.stop()
             self.status_var.set(tr("Text0047"))
             return
@@ -1210,7 +1227,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if not self.running:
                 return
         elif self.mpv is not None:
-            self._calibrate()
             lag = self._lag()
             behind = lag is not None and lag > self._live_threshold()
             if not self.paused:
@@ -1276,10 +1292,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def go_live(self) -> None:
         if not self.mpv or not self.running:
             return
-        live, position = self._live_position(), self.mpv.get_position()
+        live, position = self._live_position(), self._playback_position()
         if live is not None and position is not None and live - position > self._live_margin() + 1.0:
-            self.mpv.seek_absolute(self._keyframe_target(live - self._live_margin(), position))
-            self.last_seek = time.monotonic()
+            target = self._keyframe_target(live - self._live_margin(), position)
+            if target is not None:
+                self._set_stream_position(target)
         if self.paused:
             self.mpv.resume()
             self.paused = False
@@ -1442,7 +1459,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def seek(self, seconds: int) -> None:
         if not self.mpv or not self.running:
             return
-        position = self.mpv.get_position()
+        position = self._playback_position()
         if position is None:
             return
         live = self._live_position()
@@ -1456,12 +1473,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         oldest = self._oldest_position()
         at_start = target < (oldest if oldest is not None else 0.0)
         if at_start:
-            # mpv reads negative absolute positions as "from the end".
             target = oldest if oldest is not None else 0.0
-        target = self._keyframe_target(target, position if seconds > 0 else oldest)
-        self.mpv.seek_absolute(target)
-        self.last_seek = time.monotonic()
-        lag = None if live is None else max(0.0, live - target)
+        keyframe = self._keyframe_target(target, position if seconds > 0 else None)
+        if keyframe is None or not self._set_stream_position(keyframe):
+            return
+        lag = None if live is None else max(0.0, live - keyframe[0])
         if lag is not None and lag > self._live_threshold():
             self.view_mode = "timeshift"
             self.mpv.set_live(False)

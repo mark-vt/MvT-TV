@@ -50,8 +50,6 @@ class TimeShiftConfig:
                             / f"{mvt_common.APP_NAME}-timeshift.ts")
     # Size of the disk ring; when it is full, writing restarts at its beginning.
     disk_limit: int = 16 * 1024 ** 3
-    mount_path: Path = field(default_factory=lambda: Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
-                             / mvt_common.APP_NAME)
     block_size: int = 8 * 1024 ** 2
     transition_queue_size: int = 32
     index_interval_ms: int = 500

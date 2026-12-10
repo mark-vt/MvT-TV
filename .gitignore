@@ -22,7 +22,7 @@
 !rec_recorder.py
 !ts_filter.py
 !ts_storage.py
-!ts_fuse.py
+!ts_stream.py
 !ts_session.py
 !tests/
 !tests/*.py

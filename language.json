@@ -154,10 +154,10 @@
     "Échec du redémarrage du lecteur : {error}"
   ],
   "Text0047": [
-    "FUSE-Verbindung verloren – Wiedergabe gestoppt",
-    "FUSE connection lost – playback stopped",
-    "Conexión FUSE perdida – reproducción detenida",
-    "Connexion FUSE perdue – lecture arrêtée"
+    "Streamserver-Verbindung verloren – Wiedergabe gestoppt",
+    "Stream server connection lost – playback stopped",
+    "Conexión con el servidor de streaming perdida – reproducción detenida",
+    "Connexion au serveur de streaming perdue – lecture arrêtée"
   ],
   "Text0048": [
     "TimeShift-Fehler: {error}",
@@ -443,19 +443,7 @@
     "VLC n'a pas démarré son interface de contrôle à distance."
   ],
 
-  "#TimeShift-Speicher und FUSE": [],
-  "Text0150": [
-    "Für den TimeShift wird pyfuse3 benötigt (z. B. 'pip install pyfuse3' bzw. Paket python3-pyfuse3): {error}",
-    "Timeshift requires pyfuse3 (e.g. 'pip install pyfuse3' or package python3-pyfuse3): {error}",
-    "El timeshift necesita pyfuse3 (p. ej. 'pip install pyfuse3' o el paquete python3-pyfuse3): {error}",
-    "Le timeshift nécessite pyfuse3 (p. ex. 'pip install pyfuse3' ou le paquet python3-pyfuse3) : {error}"
-  ],
-  "Text0151": [
-    "FUSE-Dateisystem konnte nicht eingehängt werden: {error}",
-    "FUSE file system could not be mounted: {error}",
-    "No se pudo montar el sistema de archivos FUSE: {error}",
-    "Impossible de monter le système de fichiers FUSE : {error}"
-  ],
+  "#TimeShift-Speicher und Streamserver": [],
   "Text0152": [
     "Empfangs-Queue übergelaufen – {bytes} Bytes verloren",
     "Receive queue overflow – {bytes} bytes lost",

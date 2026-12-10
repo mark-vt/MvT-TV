@@ -104,9 +104,6 @@ class MpvDisplay:
             "--input-ipc-server=" + str(self.ipc_path),
             f"--wid={window_id}",
             "--cache=yes",
-            # The virtual timeshift file grows while it is played. Seeking is
-            # always allowed inside the already received range.
-            "--force-seekable=yes",
             f"--demuxer-readahead-secs={readahead:.0f}",
             f"--speed={self.current_speed:.2f}",
             # DVB data streams would otherwise make probing run for the full
@@ -126,6 +123,20 @@ class MpvDisplay:
         self.speed_thread = threading.Thread(
             target=self._speed_controller, name="MvT-TV-mpv-speed", daemon=True)
         self.speed_thread.start()
+
+    def replace_source(self, source: str) -> None:
+        """Replace the current input without restarting the mpv process."""
+        if not self.alive() or self.sock is None:
+            raise RuntimeError(tr("Text0134", status="mpv ist nicht aktiv"))
+        was_paused = self.paused
+        self.props.clear()
+        self.buffer_ahead = None
+        reply = self._send(["loadfile", source, "replace"], wait=True, timeout=2.0)
+        if not isinstance(reply, dict) or reply.get("error") != "success":
+            raise RuntimeError(f"mpv konnte den Stream nicht wechseln: {reply}")
+        if was_paused:
+            self.command("set_property", "pause", True)
+            self.props["pause"] = True
 
     # Inputs: timeout.
     # Returns: None.

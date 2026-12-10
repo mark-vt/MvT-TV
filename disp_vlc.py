@@ -7,9 +7,9 @@ VLC is embedded into a Tk window and controlled through its "rc" remote
 control interface on a local TCP port. The class offers the same public
 interface as ``disp_mpv.MpvDisplay``.
 
-Note: the timeshift integration is currently developed and tested with mpv.
-VLC plays the same virtual timeshift file; seeking and the live-edge speed
-control are best effort and will be extended once the mpv path is final.
+VLC receives the same application-managed local HTTP stream as mpv. Seeking
+reopens the stream through VLC's remote-control interface without restarting
+the VLC process.
 """
 
 from __future__ import annotations
@@ -95,6 +95,24 @@ class VlcDisplay:
         self.set_volume(self.volume)
         self.poll_thread = threading.Thread(target=self._poll, name="MvT-TV-vlc-poll", daemon=True)
         self.poll_thread.start()
+
+    def replace_source(self, source: str) -> None:
+        """Replace the current playlist input without restarting VLC."""
+        if not self.alive() or self.sock is None:
+            raise RuntimeError(tr("Text0136", status="VLC ist nicht aktiv"))
+        was_paused = self.is_paused
+        self.position = None
+        with self.lock:
+            sock = self.sock
+            if sock is None:
+                raise RuntimeError(tr("Text0136", status="VLC-Verbindung fehlt"))
+            try:
+                sock.sendall(f"stop\nclear\nadd {source}\nplay\n".encode())
+            except OSError as exc:
+                raise RuntimeError(tr("Text0136", status=exc)) from exc
+        if was_paused:
+            self.command("pause")
+        self.is_paused = was_paused
 
     # Inputs: none.
     # Returns: None.

@@ -1,4 +1,4 @@
-"""Tests of the timeshift core of MvT_TV (HybridStorage, TSFilter, FUSE file).
+"""Tests of the timeshift core of MvT_TV (HybridStorage, TSFilter, local stream).
 
 Run: python3 -m unittest discover -s tests
 """
@@ -9,13 +9,14 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import ts_filter as tsf  # noqa: E402
-import ts_fuse  # noqa: E402
 import ts_storage  # noqa: E402
+import ts_stream  # noqa: E402
 
 PKT = tsf.TS_PACKET_SIZE
 
@@ -226,14 +227,16 @@ class TSFilterTest(unittest.TestCase):
         self.assertEqual(index.keyframe_positions, [2 * PKT, 4 * PKT])
         self.assertEqual(index.keyframe_near(second - 0.1), first)
         self.assertEqual(index.keyframe_near(first + 0.1, after=True), second)
+        self.assertEqual(index.keyframe_entry(first), (first, 2 * PKT))
+        self.assertEqual(index.first_keyframe(), (first, 2 * PKT))
+        self.assertEqual(index.last_keyframe(), (second, 4 * PKT))
         self.assertIsNone(index.keyframe_near(first - 0.1))
         index.prune(3 * PKT)
         self.assertEqual(index.keyframe_pts, [second])
 
 
-@unittest.skipUnless(os.path.exists("/dev/fuse"), "FUSE not available")
-class VirtualTSFileTest(unittest.TestCase):
-    def test_growing_file_with_blocking_read(self) -> None:
+class LocalStreamServerTest(unittest.TestCase):
+    def test_stream_reads_at_offset_and_waits_for_new_data(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         config = ts_storage.TimeShiftConfig(ram_limit=300 * PKT, disk_limit=10_000 * PKT,
@@ -241,29 +244,37 @@ class VirtualTSFileTest(unittest.TestCase):
         storage = ts_storage.HybridStorage(config)
         storage.start()
         self.addCleanup(storage.close)
-        vfile = ts_fuse.VirtualTSFile(Path(tmp.name) / "mnt")
-        vfile.mount()
-        self.addCleanup(vfile.unmount)
-        vfile.attach(storage)
+        server = ts_stream.LocalStreamServer()
+        self.addCleanup(server.close)
+        session_id = "012345abcdef"
+        server.attach(session_id, storage)
         storage.put(packets(0, 200))
-        self.assertTrue(wait_for(lambda: os.path.getsize(vfile.path) == 200 * PKT))
-        with open(vfile.path, "rb", buffering=0) as handle:
-            self.assertEqual(sequence_numbers(handle.read(200 * PKT)), list(range(200)))
-            result = {}
-            reader = threading.Thread(target=lambda: result.setdefault("data", handle.read(PKT * 400)))
-            reader.start()
-            time.sleep(0.3)
-            self.assertTrue(reader.is_alive(), "read at the end must wait instead of EOF")
-            storage.put(packets(200, 400))  # crosses the RAM limit
-            reader.join(3)
-            self.assertEqual(sequence_numbers(result["data"])[0], 200)
-            self.assertTrue(wait_for(lambda: storage.snapshot().mode is ts_storage.StorageMode.DISK))
-            handle.seek(250 * PKT)
-            self.assertEqual(sequence_numbers(handle.read(100 * PKT)), list(range(250, 350)))
-            vfile.attach(None)
-            storage.close()
-            handle.seek(600 * PKT)
-            self.assertEqual(handle.read(PKT), b"")
+        self.assertTrue(wait_for(lambda: storage.snapshot().published_position == 200 * PKT))
+        response = urllib.request.urlopen(server.source_url(session_id, 50 * PKT), timeout=3)
+        self.addCleanup(response.close)
+        self.assertEqual(response.read(150 * PKT), packets(50, 150))
+        result: dict[str, bytes] = {}
+        reader = threading.Thread(
+            target=lambda: result.setdefault("data", response.read(400 * PKT)),
+        )
+        reader.start()
+        time.sleep(0.3)
+        self.assertTrue(reader.is_alive(), "stream read at the live edge must wait for data")
+        storage.put(packets(200, 400))
+        reader.join(3)
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(sequence_numbers(result["data"]), list(range(200, 600)))
+        self.assertTrue(wait_for(lambda: storage.snapshot().mode is ts_storage.StorageMode.DISK))
+
+    def test_source_url_requires_packet_aligned_position(self) -> None:
+        server = ts_stream.LocalStreamServer()
+        self.addCleanup(server.close)
+        storage = type("Storage", (), {"packet": PKT})()
+        server.attach("012345abcdef", storage)
+        with self.assertRaises(ValueError):
+            server.source_url("012345abcdef", 1)
+        with self.assertRaises(RuntimeError):
+            server.source_url("000000000000", 0)
 
 
 if __name__ == "__main__":

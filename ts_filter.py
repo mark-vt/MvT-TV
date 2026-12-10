@@ -112,12 +112,34 @@ class TSIndex:
     # Purpose: PTS (seconds) of the last keyframe at or before the given PTS,
     #          or with after=True of the first keyframe at or after it.
     def keyframe_near(self, pts_seconds: float, after: bool = False) -> float | None:
+        entry = self.keyframe_entry(pts_seconds, after)
+        return None if entry is None else entry[0]
+
+    def keyframe_entry(self, pts_seconds: float,
+                       after: bool = False) -> tuple[float, int] | None:
+        """Return the PTS and byte position of a keyframe near a PTS value."""
         with self.lock:
             if after:
                 pos = bisect.bisect_left(self.keyframe_pts, pts_seconds)
-                return self.keyframe_pts[pos] if pos < len(self.keyframe_pts) else None
-            pos = bisect.bisect_right(self.keyframe_pts, pts_seconds) - 1
-            return self.keyframe_pts[pos] if pos >= 0 else None
+                if pos >= len(self.keyframe_pts):
+                    return None
+            else:
+                pos = bisect.bisect_right(self.keyframe_pts, pts_seconds) - 1
+                if pos < 0:
+                    return None
+            return self.keyframe_pts[pos], self.keyframe_positions[pos]
+
+    def first_keyframe(self) -> tuple[float, int] | None:
+        with self.lock:
+            if not self.keyframe_pts:
+                return None
+            return self.keyframe_pts[0], self.keyframe_positions[0]
+
+    def last_keyframe(self) -> tuple[float, int] | None:
+        with self.lock:
+            if not self.keyframe_pts:
+                return None
+            return self.keyframe_pts[-1], self.keyframe_positions[-1]
 
     # Inputs: position, pcr, pts, keyframe.
     # Returns: None.
