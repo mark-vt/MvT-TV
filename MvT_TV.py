@@ -163,6 +163,7 @@ DEFAULTS = {
     "window_geometry": "1100x700+100+100",
     "window_anchor": "top-right",
     "window_size": "", "window_margin": "",
+    "info_geometry": "",
     "settings_size": "",
     "window_offset": "0,0",
 }

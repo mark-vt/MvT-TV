@@ -309,11 +309,22 @@ class InfoWindowsMixin:
             self.dvb.service_names.get(service_id, "") if service_id is not None else ""
         ) or (self.channels[self.channel_index].name if self.channels else tr("Text0102"))
 
+        saved_geometry = self.config.get("info_geometry").strip()
+        has_saved_geometry = re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", saved_geometry) is not None
         win = tk.Toplevel(self.root)
         self.info_window = win
-        win.overrideredirect(True)
+        win.title(tr("Text0103"))
         win.attributes("-topmost", True)
         win.configure(background="#101010")
+        win.minsize(500, 350)
+        win.resizable(True, True)
+        win.protocol("WM_DELETE_WINDOW", self.close_program_info)
+        if has_saved_geometry:
+            def restore_geometry(_event: tk.Event) -> None:
+                win.unbind("<Map>", restore_binding_id)
+                win.after_idle(lambda: win.geometry(saved_geometry))
+
+            restore_binding_id = win.bind("<Map>", restore_geometry, add="+")
         frame = ttk.Frame(win, padding=16)
         frame.pack(fill="both", expand=True)
 
@@ -398,11 +409,14 @@ class InfoWindowsMixin:
         win.bind("<KeyPress-I>", self.close_program_info_event)
 
         self.root.update_idletasks()
-        width = min(max(zoom_px(700), win.winfo_reqwidth()), max(500, self.root.winfo_screenwidth() - 80))
-        height = min(max(zoom_px(500), win.winfo_reqheight()), max(400, self.root.winfo_screenheight() - 100))
-        x = self.root.winfo_rootx() + max(20, (self.root.winfo_width() - width) // 2)
-        y = self.root.winfo_rooty() + max(20, (self.root.winfo_height() - height) // 3)
-        win.geometry(f"{width}x{height}+{x}+{y}")
+        if has_saved_geometry:
+            win.geometry(saved_geometry)
+        else:
+            width = min(max(zoom_px(700), win.winfo_reqwidth()), max(500, self.root.winfo_screenwidth() - 80))
+            height = min(max(zoom_px(500), win.winfo_reqheight()), max(400, self.root.winfo_screenheight() - 100))
+            x = self.root.winfo_rootx() + max(20, (self.root.winfo_width() - width) // 2)
+            y = self.root.winfo_rooty() + max(20, (self.root.winfo_height() - height) // 3)
+            win.geometry(f"{width}x{height}+{x}+{y}")
 
     # Close the persistent programme detail window, if it is open.
     # Inputs: none.
@@ -410,6 +424,13 @@ class InfoWindowsMixin:
     # Purpose: Close the detailed programme information window.
     def close_program_info(self) -> None:
         if self.info_window is not None:
+            try:
+                geometry = self.info_window.geometry()
+            except tk.TclError:
+                geometry = ""
+            if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry):
+                self.config.set("info_geometry", geometry)
+                self.config.save()
             try:
                 self.info_window.destroy()
             except tk.TclError:
