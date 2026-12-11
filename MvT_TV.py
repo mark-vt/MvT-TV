@@ -328,6 +328,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.adaptive_cfg: dict[str, float] | None = None
         self.pause_started = 0.0
         self.stream_base_pts: float | None = None
+        self.vlc_position_origin: float | None = None
         self.player_restarts = 0
         self.watch_after_id: str | None = None
         self.no_data_after_id: str | None = None
@@ -847,6 +848,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.timeshift.stop_session(wait=wait_cleanup)
         self.session = None
         self.stream_base_pts = None
+        self.vlc_position_origin = None
         self.reported_problems.clear()
         self.last_received = -1
         self.reported_cc_errors = 0
@@ -887,7 +889,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             session = self.session
             if session is None:
                 return False
-            if session.ready():
+            # The player time origin is taken from an indexed keyframe. If
+            # playback starts before the first keyframe is indexed, using the
+            # fallback PTS 0 makes the live lag look like the stream's full
+            # MPEG-TS timestamp (often roughly 25 hours).
+            if (session.ready() and session.index is not None
+                    and session.index.last_keyframe() is not None):
                 return True
             receiver = self.live_lease.receiver if self.live_lease else None
             if receiver is not None and receiver.error is not None:
@@ -1017,12 +1024,16 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         index = self.session.index
         latest = index.last_keyframe() if index is not None else None
         start = (
-            index.keyframe_entry(latest[0] - self._live_margin())
+            index.keyframe_entry(latest[0] - self._live_margin(), after=True)
             if index is not None and latest is not None else None
         )
-        start = start or (index.first_keyframe() if index is not None else None) or (0.0, 0)
+        # If the target lies after the newest indexed I-frame, start at that
+        # newest frame. Falling back to the oldest frame can start far behind
+        # live, especially just after tuning.
+        start = start or latest or (index.first_keyframe() if index is not None else None) or (0.0, 0)
         source = self.timeshift.stream_url(start[1])
         self.stream_base_pts = start[0]
+        self.vlc_position_origin = None
         if self.mpv is not None and self.mpv.alive():
             self.mpv.replace_source(source)
             self.mpv.resume()
@@ -1096,6 +1107,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             pts_offset = player.get_pts_offset()
             if pts_offset is not None:
                 return pts_offset + position
+        if isinstance(player, VlcDisplay):
+            if self.vlc_position_origin is None:
+                self.vlc_position_origin = position
+            return None if self.stream_base_pts is None else self.stream_base_pts + position - self.vlc_position_origin
         return None if self.stream_base_pts is None else self.stream_base_pts + position
 
     # Inputs: none.
@@ -1164,6 +1179,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.status_var.set(str(exc))
             return False
         self.stream_base_pts = keyframe[0]
+        self.vlc_position_origin = None
         self.last_seek = time.monotonic()
         return True
 
