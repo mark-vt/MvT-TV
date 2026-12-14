@@ -62,6 +62,7 @@ SETTING_HELP = {
     "adaptive_speed": "Text0441",
     "list_autoclose": "Text0442",
     "debug_cli": "Text0443",
+    "cursor_timeout_s": "Text0444",
 }
 
 class SettingsDialog(tk.Toplevel):
@@ -123,6 +124,7 @@ class SettingsDialog(tk.Toplevel):
             ("Text0332", "tooltip_s"),
             ("Text0333", "title_update_s"),
             ("Text0334", "ts_update_s"),
+            ("Text0335", "cursor_timeout_s"),
         ]
 
         self.vars: dict[str, tk.StringVar] = {}
@@ -455,6 +457,8 @@ class SettingsDialog(tk.Toplevel):
                 raise ValueError("title")
             if not (3 <= int(self.vars["ts_update_s"].get()) <= 600):
                 raise ValueError("ts_update")
+            if int(self.vars["cursor_timeout_s"].get()) < 0:
+                raise ValueError("cursor_timeout")
             zoom = float(self.vars["zoom"].get().replace(",", "."))
             if not (mvt_common.ZOOM_MIN <= zoom <= mvt_common.ZOOM_MAX):
                 raise ValueError("zoom")

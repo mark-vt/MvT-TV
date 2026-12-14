@@ -190,7 +190,43 @@ class WindowGeometryMixin:
             self.root.update_idletasks()
             self.root.attributes("-fullscreen", True)
         self.window_mode = mode
+        if getattr(self, "_pointer_hide_after_id", None) is not None:
+            self.root.after_cancel(self._pointer_hide_after_id)
+            self._pointer_hide_after_id = None
+        # Hide the pointer in maximized and fullscreen modes until it moves.
+        timeout_ms = self._cursor_timeout_ms()
+        if mode in (2, 3):
+            self.root.configure(cursor="none" if timeout_ms else "")
+        else:
+            self.root.configure(cursor="")
+        if mode in (2, 3) and not getattr(self, "_pointer_motion_bound", False):
+            self.root.bind_all("<Motion>", self._show_pointer_on_motion, add="+")
+            self._pointer_motion_bound = True
         self.root.focus_set()
+
+    # Show the pointer on movement and restart the configured idle timer.
+    def _show_pointer_on_motion(self, _event: tk.Event) -> None:
+        timeout_ms = self._cursor_timeout_ms()
+        if self.window_mode in (2, 3) and timeout_ms:
+            self.root.configure(cursor="")
+            if getattr(self, "_pointer_hide_after_id", None) is not None:
+                self.root.after_cancel(self._pointer_hide_after_id)
+            self._pointer_hide_after_id = self.root.after(
+                timeout_ms, self._hide_pointer_if_idle
+            )
+
+    # Return the configured cursor idle delay in milliseconds, or zero when disabled.
+    def _cursor_timeout_ms(self) -> int:
+        try:
+            timeout_s = int(self.config.get("cursor_timeout_s"))
+        except (ValueError, TypeError, AttributeError):
+            timeout_s = 7
+        return max(0, timeout_s) * 1000
+
+    def _hide_pointer_if_idle(self) -> None:
+        self._pointer_hide_after_id = None
+        if self.window_mode in (2, 3) and self._cursor_timeout_ms() > 0:
+            self.root.configure(cursor="none")
 
     # Key "f": normal window -> maximized -> true fullscreen -> normal window.
     # Inputs: none.

@@ -141,6 +141,7 @@ DEFAULTS = {
     "key_aspect": "a", "key_channel_list": "Control-l",
     "list_width": "120", "list_font_size": "12", "list_autoclose": "true",
     "tooltip_s": "3", "title_update_s": "11",
+    "cursor_timeout_s": "7",
     "view_start_mode": "1", "last_view_mode": "1",
     "debug_cli": "false", "aspect": "0",
     "logo_bg": "#A0A0A0",

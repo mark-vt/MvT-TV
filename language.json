@@ -1011,6 +1011,12 @@
     "Intervalo de actualización del indicador de timeshift (disponible – distancia al directo – almacenamiento).",
     "Intervalle de mise à jour de l'affichage du timeshift (disponible – écart au direct – stockage)."
   ],
+  "Text0335": [
+    "Mauszeiger ausblenden nach (s)",
+    "Hide mouse pointer after (s)",
+    "Ocultar el puntero del ratón tras (s)",
+    "Masquer le pointeur après (s)"
+  ],
   "Text0436": [
     "Player für die Wiedergabe. mpv ist vollständig unterstützt, VLC nur eingeschränkt.",
     "Player used for playback. mpv is fully supported, VLC only partially.",
@@ -1058,6 +1064,12 @@
     "Print diagnostic messages on the console.",
     "Mostrar mensajes de diagnóstico en la consola.",
     "Afficher les messages de diagnostic dans la console."
+  ],
+  "Text0444": [
+    "Zeit ohne Mausbewegung, bevor der Mauszeiger im maximierten und Vollbildmodus ausgeblendet wird (0 = deaktiviert).",
+    "Idle time before the pointer is hidden in maximized and fullscreen modes (0 = disabled).",
+    "Tiempo sin movimiento antes de ocultar el puntero en los modos maximizado y pantalla completa (0 = desactivado).",
+    "Durée sans mouvement avant de masquer le pointeur en mode maximisé et plein écran (0 = désactivé)."
   ],
 
   "#Einstellungen: Tastenkürzel": [],
