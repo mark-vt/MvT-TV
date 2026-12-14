@@ -15,8 +15,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from mvt_common import dprint
-from ts_storage import HybridStorage
+from fkt.mvt_common import dprint
+from fkt.ts_storage import HybridStorage
 
 
 class LocalStreamServer:

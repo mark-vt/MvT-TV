@@ -1,30 +1,21 @@
 # =============================================================================
-# Copyright (c) 2026 Markus Herbert Lehmann, Nuremberg, Germany. All rights reserved.
+# Copyright (c) 2026 Markus Herbert Lehmann, Nuremberg, Germany.
+# All rights reserved.
 #
-# Licensed under the Non-Commercial Software License – Version 1.4
-# See LICENSE.md in the repository for full license details:
-# https://github.com/mark-vt/MvT-dedup/LICENSE.md
+# Licensed under the Non-Commercial Redistribution License – Version 1.7
+# See License.md in this repository for the full license terms:
+# https://github.com/mark-vt/MvT-TV/blob/main/License.md
 #
 # Permission:
-#   - Use for private, non-commercial purposes.
-#   - Use for internal corporate or organizational purposes is allowed,
-#     provided there is no direct or indirect sale.
-#   - Changes may be made in a branch within this repository only.
+#   - Anyone may use and modify the software, including for business purposes.
+#   - The software and derivative forms may be redistributed free of charge.
+#   - Derivative forms must be identified as modified and not as the original.
+#   - Uses listed as prohibited in License.md are not permitted.
 #
-# Forbidden:
-#   - Any commercial sale or distribution, including as part of software packages
-#   - Military, political, religious, intelligence, or law-enforcement use
-#   - AI weapons systems
-#   - Surveillance systems or invasive monitoring
-#   - HR screening tools or other software for evaluation, control, or monitoring of people
-#   - Forking the repository
-#   - Any other ethically questionable use or violation of third-party rights
+# Restriction:
+#   - The software and derivative forms may not be redistributed with intent to
+#     make a profit or sold, licensed for a fee, or provided for payment.
 #
-# Disclaimer:
-#   - Software is provided "AS IS" without warranty of any kind, express or implied.
-#   - The author is not liable for any damages or losses arising from use.
-#
-# Notes:
-#   - Private use and redistribution within private circles is allowed.
-#   - Public distribution or merging to main requires prior written consent from the author.
+# License changes apply to future releases only. Previously released versions
+# remain subject to the license terms under which they were released.
 # =============================================================================

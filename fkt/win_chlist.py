@@ -12,8 +12,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-import mvt_common
-from mvt_common import zoom_px
+from fkt import mvt_common
+from fkt.mvt_common import zoom_px
 
 
 class ChannelListMixin:

@@ -13,8 +13,8 @@ import socket
 import threading
 from urllib.parse import urlsplit, urlunsplit
 
-import mvt_common
-from mvt_common import StreamReceiver, dprint, tr
+from fkt import mvt_common
+from fkt.mvt_common import StreamReceiver, dprint, tr
 
 
 class SatIpClient(StreamReceiver):

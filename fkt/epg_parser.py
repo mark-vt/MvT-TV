@@ -12,7 +12,7 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 
-from mvt_common import tr
+from fkt.mvt_common import tr
 
 
 class DvbSiParser:

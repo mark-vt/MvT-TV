@@ -18,8 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
 
-import mvt_common
-from mvt_common import dprint, tr, zoom_font, zoom_px
+from fkt import mvt_common
+from fkt.mvt_common import dprint, tr, zoom_font, zoom_px
 
 
 class InfoWindowsMixin:

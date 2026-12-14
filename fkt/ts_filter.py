@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from mvt_common import dprint
+from fkt.mvt_common import dprint
 
 
 TS_PACKET_SIZE = 188

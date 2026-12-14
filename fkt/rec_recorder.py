@@ -17,11 +17,11 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from mvt_common import ByteQueue, tr
-from ts_filter import ProgramInfo, TSFilter
+from fkt.mvt_common import ByteQueue, tr
+from fkt.ts_filter import ProgramInfo, TSFilter
 
 if TYPE_CHECKING:
-    from inp_tuner import ReceiverLease
+    from fkt.inp_tuner import ReceiverLease
     from MvT_TV import Channel
 
 

@@ -13,7 +13,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from mvt_common import StreamReceiver, tr
+from fkt.mvt_common import StreamReceiver, tr
 
 
 # Inputs: url, username, password, login_mode, timeout.

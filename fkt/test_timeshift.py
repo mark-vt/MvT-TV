@@ -14,9 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import ts_filter as tsf  # noqa: E402
-import ts_storage  # noqa: E402
-import ts_stream  # noqa: E402
+from fkt import ts_filter as tsf  # noqa: E402
+from fkt import ts_storage  # noqa: E402
+from fkt import ts_stream  # noqa: E402
 
 PKT = tsf.TS_PACKET_SIZE
 

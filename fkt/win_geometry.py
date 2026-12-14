@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import tkinter as tk
 
-from mvt_common import zoom_px
+from fkt.mvt_common import zoom_px
 
 # Corner of the main window (and of the screen) that serves as the anchor point.
 WINDOW_ANCHORS = {

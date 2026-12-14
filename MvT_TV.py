@@ -36,21 +36,21 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-import mvt_common
-from disp_mpv import MpvDisplay, default_ipc_path
-from disp_vlc import VlcDisplay
-from epg_parser import DvbSiParser
-from inp_tuner import ReceiverLease, ThreadedConsumer, TunerManager
-from inp_tvh import open_tvh_url
-from mvt_common import dprint, tr
-from rec_recorder import Recorder, RecordingStopDialog
-from ts_filter import PTS_HZ, PTS_WRAP, ProgramInfo
-from ts_session import SessionState, TimeShiftManager, TimeShiftSession
-from ts_storage import TimeShiftConfig, mem_available_bytes
-from win_chlist import ChannelListMixin
-from win_geometry import WindowGeometryMixin, ToolTip
-from win_info import InfoWindowsMixin
-from win_settings import SettingsDialog
+from fkt import mvt_common
+from fkt.disp_mpv import MpvDisplay, default_ipc_path
+from fkt.disp_vlc import VlcDisplay
+from fkt.epg_parser import DvbSiParser
+from fkt.inp_tuner import ReceiverLease, ThreadedConsumer, TunerManager
+from fkt.inp_tvh import open_tvh_url
+from fkt.mvt_common import dprint, tr
+from fkt.rec_recorder import Recorder, RecordingStopDialog
+from fkt.ts_filter import PTS_HZ, PTS_WRAP, ProgramInfo
+from fkt.ts_session import SessionState, TimeShiftManager, TimeShiftSession
+from fkt.ts_storage import TimeShiftConfig, mem_available_bytes
+from fkt.win_chlist import ChannelListMixin
+from fkt.win_geometry import WindowGeometryMixin, ToolTip
+from fkt.win_info import InfoWindowsMixin
+from fkt.win_settings import SettingsDialog
 
 
 # Largest shift of a seek target to reach an I-frame (longest expected GOP).

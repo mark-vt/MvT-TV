@@ -15,10 +15,10 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from inp_exif import SatIpClient
-from inp_loc import DvbReceiver, DvbTuning, LnbConfig
-from inp_tvh import TvheadendClient
-from mvt_common import ByteQueue, StreamReceiver, dprint, tr
+from fkt.inp_exif import SatIpClient
+from fkt.inp_loc import DvbReceiver, DvbTuning, LnbConfig
+from fkt.inp_tvh import TvheadendClient
+from fkt.mvt_common import ByteQueue, StreamReceiver, dprint, tr
 
 if TYPE_CHECKING:
     from MvT_TV import Channel, Config

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from mvt_common import StreamReceiver, dprint, tr
+from fkt.mvt_common import StreamReceiver, dprint, tr
 
 TS_PACKET_SIZE = 188
 

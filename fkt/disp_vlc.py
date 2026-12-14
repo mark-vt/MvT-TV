@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Callable
 
-from mvt_common import tr
+from fkt.mvt_common import tr
 
 
 # VLC rc volume scale: 256 = 100 % (unity gain), 512 = 200 %.

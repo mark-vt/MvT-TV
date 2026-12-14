@@ -1,185 +1,149 @@
-
 # Lizenzbedingungen / License Terms
 
->you find the english version below the german version
+> Die englische Fassung steht unterhalb der deutschen Fassung.
 
-Nicht-Kommerzielle Software-Lizenz – Version 1.4
+Nicht-kommerzielle Weitergabelizenz – Version 1.7
 
-**SPDX-License-Identifier:** LicenseRef-NC-NoFork-Ethical-1.4
+**SPDX-License-Identifier:** LicenseRef-NC-Redistribution-1.7
 
 ## Deutsche Version
 
-### 1. Urheberrecht
+### 1. Rechte und Geltungsbereich
 
-   Die Software ist und bleibt ausschließliches geistiges Eigentum des Autors.  
-   Alle Rechte vorbehalten.
+Diese Lizenz gilt für die Software, soweit der jeweilige Rechteinhaber sie
+unter diesen Bedingungen bereitstellt. Rechte an Drittsoftware und sonstigen
+Bestandteilen Dritter bleiben unberührt und richten sich nach deren jeweiligen
+Lizenzen.
 
-### 2. Lizenzdauer
+### 2. Nutzung und Änderungen
 
-   Diese Lizenz gilt zeitlich **unbegrenzt**, bis sie vom Autor widerrufen wird.
+Jede Person darf die Software vorbehaltlich der Ausnahmen in Abschnitt 5 für
+private, öffentliche, interne oder geschäftliche Zwecke verwenden, ausführen,
+untersuchen und verändern. Eine Gewinnerzielung allein durch die Nutzung der
+Software ist nicht eingeschränkt.
 
-### 3. Nutzung
+### 3. Weitergabe
 
-Die Nutzung ist erlaubt für:
+Die Software und abgewandelte Formen dürfen kostenlos weitergegeben und
+öffentlich bereitgestellt werden. Sie dürfen nicht mit Gewinnerzielungsabsicht
+weitergegeben werden. Insbesondere dürfen weder die Software noch abgewandelte
+Formen verkauft, gegen eine Gebühr lizenziert oder gegen Entgelt als Download,
+Paket oder sonstige Kopie bereitgestellt werden.
 
-- **nicht-kommerzielle Zwecke**, sowie
-- **interne private oder betriebsinterne Zwecke**, sofern keine direkte
-   oder indirekte Verkaufshandlung erfolgt.
+Das Verbot betrifft die entgeltliche Weitergabe der Software oder einer
+abgewandelten Form. Es verbietet nicht, die Software kostenlos zusammen mit
+anderen Produkten oder Leistungen bereitzustellen oder für andere Produkte und
+Leistungen eine Vergütung zu verlangen, sofern die Software selbst dabei nicht
+entgeltlich weitergegeben wird.
 
-Der Begriff "kommerziell" beinhaltet ausdrücklich, aber nicht nur:
+### 4. Hinweise bei Weitergabe und Änderungen
 
-- Die Software **darf nicht verkauft** werden.
-- Die Software **darf nicht als Bestandteil eines Software-Pakets verkauft** werden.
-- Die Software **darf nicht zur Erbringung einer Softwaredienstleistung verkauft, lizenziert oder angeboten** werden.
+Bei jeder Weitergabe müssen bestehende Urheberrechts- und Lizenzhinweise
+beibehalten und eine Kopie dieser Lizenz mitgegeben werden.
 
-Interne Nutzung im kommerziellen Umfeld ist ausdrücklich erlaubt.
+Wer eine abgewandelte Form weitergibt, muss gut sichtbar darauf hinweisen, dass
+sie verändert wurde und nicht das Original ist. Dabei dürfen Autorenschaft oder
+Herkunft nicht falsch dargestellt werden.
 
-### 4. Verbotene Nutzung
+### 5. Unzulässige Nutzungen
 
-Die Nutzung der Software ist **ausdrücklich untersagt** für:
+Die Software darf nicht verwendet werden:
 
-- militärische, politische, religiöse, geheimdienstliche oder polizeiliche Zwecke,
-- den Einsatz in **KI-Waffensystemen**,
-- Überwachungssysteme oder invasive Überwachungsmaßnahmen,
-- HR-Screening-Tools oder andere Software zur Bewertung, Kontrolle oder Überwachung von Menschen,
-- andere Tätigkeiten, die direkt oder indirekt ethisch bedenklich sind oder
-   Rechte Dritter verletzen. Als moralischer Maßstab ist hier die Allgemeine
-   Erklärung der Menschenrechte der Vereinten Nationen zu nehmen.
+- für militärische, politische, religiöse, geheimdienstliche oder polizeiliche
+  Zwecke;
+- in KI-Waffensystemen;
+- für Überwachungssysteme oder invasive Überwachungsmaßnahmen;
+- in HR-Screening-Tools oder anderer Software zur Bewertung, Kontrolle oder
+  Überwachung von Menschen;
+- für menschenfeindliche Zwecke oder auf eine Weise, die der Menschheit,
+  Menschenwürde oder grundlegenden Menschenrechten schadet;
+- für Tätigkeiten, die Rechte Dritter verletzen.
 
-Dies bezieht sich auf alle staatlichen, privaten oder sonstigen Organisationen.
+Diese Einschränkungen gelten unabhängig davon, ob die Nutzung kommerziell
+oder nicht-kommerziell erfolgt.
 
-### 5. Privates Umfeld & Private Weitergabe
+### 6. Lizenzänderungen
 
-Im **privaten Umfeld** (z. B. Familie, Freunde, private Gruppen, nicht-
-öffentliche Kreise) darf die Software frei verwendet und **weitergegeben**
-werden, sofern keine Kommerzialisierung erfolgt.
+Der Autor kann die Lizenzbedingungen für künftig veröffentlichte Versionen
+ändern. Änderungen gelten nicht rückwirkend. Bereits veröffentlichte Versionen
+bleiben unter den Lizenzbedingungen, unter denen sie veröffentlicht wurden.
 
-Weitergabe über öffentlich zugängliche Plattformen (z. B. öffentliches GitHub,
-App Stores, Paket-Repositories, Foren) gilt **nicht** als private Weitergabe und
-fällt unter Abschnitt 6.
+### 7. Keine Garantie und Haftung
 
-### 6. Öffentliche Weitergabe & Distribution
-
-Öffentliche Weitergabe oder Distribution der Software oder von Änderungen
-erfordert die vorherige schriftliche Zustimmung des Autors.
-
-### 7. Änderungen & Branches
-
-Änderungen sind erlaubt, sofern:
-
-- die Änderungen in einem **Branch innerhalb desselben Repositories** veröffentlicht werden, und
-- dieser Branch **nicht als Fork** entsteht.
-
- Einschränkungen:
-
-- **Forks sind ausdrücklich verboten.**
-- Ein Merge in den öffentlichen **main**-Branch erfordert die Zustimmung des Autors.
-
-### 8. Drittsoftware & Abhängigkeiten
-
-   Die Lizenzbestimmungen von **Python sowie sämtlichen Bibliotheken und sonstigen Abhängigkeiten** müssen eingehalten werden.
-
-### 9. Keine Garantie (AS IS)
-
-   Die Software wird „wie besehen“ bereitgestellt, ohne jegliche ausdrückliche
-   oder stillschweigende Garantie, einschließlich, aber nicht beschränkt auf
-   Funktionalität, Marktgängigkeit, Eignung für einen bestimmten Zweck oder Fehlerfreiheit.
-
-### 10. Haftungsausschluss
-
-   Der Autor haftet in keinem Fall für Schäden oder Verluste, die aus der
-   Nutzung oder der Unfähigkeit zur Nutzung der Software entstehen.
+Die Software wird „wie besehen“ bereitgestellt, ohne ausdrückliche oder
+stillschweigende Garantie, soweit ein solcher Ausschluss gesetzlich zulässig
+ist. Soweit gesetzlich zulässig, haftet der Autor nicht für Schäden oder
+Verluste, die aus der Nutzung oder der Unfähigkeit zur Nutzung der Software
+entstehen.
 
 ---
 
 ## English version
 
-Non-Commercial Software License – Version 1.4
+Non-Commercial Redistribution License – Version 1.7
 
-**SPDX-License-Identifier:** LicenseRef-NC-NoFork-Ethical-1.4
+**SPDX-License-Identifier:** LicenseRef-NC-Redistribution-1.7
 
-### 1. Copyright
+### 1. Rights and Scope
 
-This software remains the exclusive intellectual property of the Author.  
-All rights reserved.
+This license applies to the software to the extent that the relevant rights
+holder provides it under these terms. Rights in third-party software and other
+third-party components remain subject to their respective licenses.
 
-### 2. License Term
+### 2. Use and Modification
 
-This license is granted for an **unlimited duration**, unless revoked by the Author.
+Anyone may use, run, study, and modify the software for private, public,
+internal, or business purposes, subject to the restrictions in Section 5.
+Making a profit through use of the software alone is not restricted.
 
-### 3. Usage
+### 3. Redistribution
 
-Use is permitted for:
+The software and derivative forms may be redistributed and made publicly
+available free of charge. They must not be redistributed with the intent to
+make a profit. In particular, neither the software nor derivative forms may be
+sold, licensed for a fee, or provided for payment as a download, package, or
+other copy.
 
-- non-commercial purposes, and
-- **internal private or corporate purposes**, provided no direct or indirect selling occurs.
+This restriction applies to paid redistribution of the software or a derivative
+form. It does not prohibit providing the software free of charge alongside
+other products or services, or charging for other products or services,
+provided the software itself is not redistributed for payment.
 
-For the purpose of this license, "commercial" explicitly includes, but is not
-limited to:
+### 4. Notices for Redistribution and Modifications
 
-- The software may not be sold.
-- The software may not be sold as part of a software package.
-- The software may not be sold, licensed, or offered as a software service.
+When redistributing the software, existing copyright and license notices must
+be retained, and a copy of this license must be provided.
 
-Internal corporate use is expressly permitted.
+Anyone redistributing a derivative form must clearly identify it as modified
+and not the original. Authorship or origin must not be misrepresented.
 
-### 4. Prohibited Use
+### 5. Prohibited Uses
 
-The use of this software is **expressly prohibited** for:
+The software may not be used:
 
-- Military, political, religious, intelligence, secret service, or law-enforcement purposes
-- AI weapons systems
-- Surveillance systems or invasive monitoring
-- HR screening tools or other software for evaluation, control, or monitoring of people
-- Other ethically questionable use or violation of third-party rights.
-   The Universal Declaration of Human Rights of the United Nations should be
-   taken as the moral standard here.
+- for military, political, religious, intelligence, secret service, or
+  law-enforcement purposes;
+- in AI weapons systems;
+- for surveillance systems or invasive monitoring;
+- in HR screening tools or other software for evaluation, control, or monitoring
+  of people;
+- for purposes hostile to human beings or in ways that harm humanity, human
+  dignity, or fundamental human rights; or
+- for activities that violate third-party rights.
 
-This applies to all state, private, or other actors.
+These restrictions apply whether the use is commercial or non-commercial.
 
-### 5. Private Use & Private Redistribution
+### 6. License Changes
 
-Within a **private environment** (e.g. family, friends, private groups,
-non-public circles), the software may be freely used and **redistributed**,
-provided no commercialization occurs.
+The Author may change the license terms for future releases. Changes are not
+retroactive. Versions already released remain subject to the license terms
+under which they were released.
 
-Public redistribution via public platforms (e.g. GitHub, app stores, package
-registries, forums) is **not** considered private redistribution and is covered
-by Section 6.
+### 7. No Warranty and Liability
 
-### 6. Public Redistribution & Distribution
-
-Public redistribution or distribution of the software or modifications requires
-prior written consent of the Author.
-
-### 7. Modifications & Branches
-
-Modifications are permitted if:
-
-- the modifications are published in a **branch within the same repository**, and
-- such branch does **not** constitute a fork.
-
-Limitations:
-
-- **Forks are strictly prohibited.**
-- Merging into the public **main** branch requires approval of the Author.
-
-### 8. Third-Party Software & Dependencies
-
-Users must comply with the license terms of Python and all libraries and
-any other dependencies used by the software.
-
-### 9. No Warranty (AS IS)
-
-   The software is provided “as is”, without any express or implied warranties,
-   including but not limited to merchantability, fitness for a particular
-   purpose, or the absence of defects.
-
-### 10. Limitation of Liability
-
-   In no event shall the Author be liable for any damages or losses arising
-   from the use of or inability to use the software.
+The software is provided “as is”, without express or implied warranties, to the
+extent permitted by law. To the extent permitted by law, the Author shall not
+be liable for damages or losses arising from the use of, or inability to use,
+the software.
 
 ### END
-
----

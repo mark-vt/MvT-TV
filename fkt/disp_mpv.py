@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from mvt_common import tr
+from fkt.mvt_common import tr
 
 # Properties that are kept up to date through "observe_property".
 _OBSERVED = (

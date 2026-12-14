@@ -18,7 +18,7 @@ from typing import Callable
 
 # Set by MvT_TV.py at start-up (they depend on the program name / location).
 APP_NAME = "MvT_TV"
-LOGO_DIR = Path(__file__).resolve().parent / "logos"
+LOGO_DIR = Path(__file__).resolve().parent.parent / "logos"
 
 # Console output is only produced when "Debug output on CLI" is enabled.
 DEBUG_CLI = False
@@ -38,7 +38,7 @@ def dprint(*args: object, **kwargs: object) -> None:
 LANGUAGES = ("Deutsch", "English", "Español", "Français")
 # Index into LANGUAGES (0 = German).
 LANGUAGE = 0
-LANGUAGE_FILE = Path(__file__).resolve().parent / "language.json"
+LANGUAGE_FILE = Path(__file__).resolve().parent.parent / "language.json"
 _TEXTS: dict[str, list[str]] = {}
 
 

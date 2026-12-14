@@ -12,9 +12,9 @@ import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-import mvt_common
-from mvt_common import tr
-from win_geometry import WINDOW_ANCHORS, ToolTip
+from fkt import mvt_common
+from fkt.mvt_common import tr
+from fkt.win_geometry import WINDOW_ANCHORS, ToolTip
 
 # Text keys (language.json) of the tooltips in the settings dialog.
 SETTING_HELP = {
