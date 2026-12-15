@@ -718,6 +718,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             filename = Path(self.config.get("m3u_file")).expanduser()
             if not filename.is_absolute():
                 filename = RESOURCE_DIR / filename.name
+            elif not filename.is_file():
+                # The application folder may have been renamed or moved while
+                # the config retained its old absolute playlist path.
+                relocated = RESOURCE_DIR / filename.name
+                if relocated.is_file():
+                    filename = relocated
+                    self.config.set("m3u_file", str(filename))
+                    self.config.save()
             try:
                 lines = filename.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError as exc:
