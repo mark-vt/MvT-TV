@@ -32,9 +32,9 @@ Paket oder sonstige Kopie bereitgestellt werden.
 
 Das Verbot betrifft die entgeltliche Weitergabe der Software oder einer
 abgewandelten Form. Es verbietet nicht, die Software kostenlos zusammen mit
-anderen Produkten oder Leistungen bereitzustellen oder für andere Produkte und
-Leistungen eine Vergütung zu verlangen, sofern die Software selbst dabei nicht
-entgeltlich weitergegeben wird.
+anderen Produkten oder Leistungen bereitzustellen oder für andere Produkte
+und Leistungen eine Vergütung zu verlangen, sofern die Software selbst dabei
+nicht entgeltlich weitergegeben wird.
 
 ### 4. Hinweise bei Weitergabe und Änderungen
 
@@ -71,10 +71,10 @@ bleiben unter den Lizenzbedingungen, unter denen sie veröffentlicht wurden.
 ### 7. Keine Garantie und Haftung
 
 Die Software wird „wie besehen“ bereitgestellt, ohne ausdrückliche oder
-stillschweigende Garantie, soweit ein solcher Ausschluss gesetzlich zulässig
-ist. Soweit gesetzlich zulässig, haftet der Autor nicht für Schäden oder
-Verluste, die aus der Nutzung oder der Unfähigkeit zur Nutzung der Software
-entstehen.
+stillschweigende Garantie oder Gewährleistung, soweit ein solcher Ausschluss
+gesetzlich zulässig ist. Soweit gesetzlich zulässig, haftet der Autor nicht
+für Schäden oder Verluste, die aus der Nutzung oder der Unfähigkeit zur
+Nutzung der Software entstehen.
 
 ---
 

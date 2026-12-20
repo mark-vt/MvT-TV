@@ -1807,7 +1807,7 @@ def main() -> None:
     """Create the Tk application and enter its event loop."""
     # Let the network threads get the GIL back quickly from the Tk thread.
     sys.setswitchinterval(0.001)
-    root = tk.Tk()
+    root = tk.Tk(className="MvT_TV")
     app = MvTTV(root)
     root.mainloop()
 
