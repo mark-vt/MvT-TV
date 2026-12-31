@@ -91,6 +91,25 @@ def entry_times(entry: ScheduleEntry) -> tuple[datetime, datetime] | None:
     return begin, finish
 
 
+# Inputs: entry, now.
+# Returns: bool.
+# Purpose: True if a one-time entry lies in the past (date before today or
+#          end already reached); weekly entries repeat and are never past.
+def entry_is_past(entry: ScheduleEntry, now: datetime) -> bool:
+    if entry.weekly or entry.is_empty():
+        return False
+    # A past date counts even if the times are still incomplete.
+    day = parse_date(entry.date)
+    if day is not None and day < now.date():
+        return True
+    times = entry_times(entry)
+    return times is not None and times[1] <= now
+
+
+# Colour of the text of entries that lie in the past.
+PAST_FOREGROUND = "#d06060"
+
+
 # Inputs: entry, channels.
 # Returns: str | None.
 # Purpose: Error text for an incomplete or invalid row (None = valid or empty).
@@ -472,14 +491,16 @@ class ScheduleWindow(tk.Toplevel):
         margins.grid(row=0, column=0, columnspan=11, sticky="w", pady=(0, 10))
         self.pre_var = tk.StringVar(value=str(pre))
         self.post_var = tk.StringVar(value=str(post))
-        for column, (text, var) in enumerate(((tr("Text0601"), self.pre_var),
+        # Label and spin box of each margin sit directly side by side; the long
+        # hint below has its own row so it does not widen these columns.
+        fields = ttk.Frame(margins)
+        fields.pack(anchor="w")
+        for number, (text, var) in enumerate(((tr("Text0601"), self.pre_var),
                                               (tr("Text0602"), self.post_var))):
-            ttk.Label(margins, text=text).grid(row=0, column=column * 2, sticky="w",
-                                               padx=(0 if column == 0 else 20, 5))
-            ttk.Spinbox(margins, from_=MARGIN_MIN, to=MARGIN_MAX, increment=1,
-                        textvariable=var, width=5).grid(row=0, column=column * 2 + 1)
-        ttk.Label(margins, text=tr("Text0603")).grid(row=1, column=0, columnspan=4,
-                                                     sticky="w", pady=(4, 0))
+            ttk.Label(fields, text=text).pack(side="left", padx=(0 if number == 0 else 24, 4))
+            ttk.Spinbox(fields, from_=MARGIN_MIN, to=MARGIN_MAX, increment=1,
+                        textvariable=var, width=5).pack(side="left")
+        ttk.Label(margins, text=tr("Text0603")).pack(anchor="w", pady=(4, 0))
 
         # Column headers of the schedule table (localised text keys).
         headers = ("#", "Text0604", "Text0605", "Text0606", "Text0607", "Text0608",
@@ -489,10 +510,19 @@ class ScheduleWindow(tk.Toplevel):
                       font=("TkDefaultFont", 9, "bold")).grid(row=1, column=column, sticky="w", padx=3)
 
         # Always show MAX_ENTRIES rows; missing entries are filled with empty rows.
+        # Light red text for entries in the past (one style per widget class).
+        style = ttk.Style(self)
+        for name in ("Past.TEntry", "Past.TLabel", "Past.TCombobox"):
+            style.configure(name, foreground=PAST_FOREGROUND)
+        style.map("Past.TCombobox", foreground=[("readonly", PAST_FOREGROUND)])
         self.rows: list[dict[str, tk.Variable]] = []
+        # Widgets of each row whose text turns red: (widget, normal style).
+        self.row_widgets: list[list[tuple[ttk.Widget, str]]] = []
+        self.past_after_id: str | None = None
         padded = list(entries[:MAX_ENTRIES]) + [ScheduleEntry()] * (MAX_ENTRIES - len(entries[:MAX_ENTRIES]))
         for number, entry in enumerate(padded):
             self._add_row(frame, number, entry)
+        self.past_after_id = self.after(30_000, self._refresh_past)
 
         # Bottom bar with cancel and save buttons.
         buttons = ttk.Frame(self, padding=(0, 8))
@@ -518,10 +548,12 @@ class ScheduleWindow(tk.Toplevel):
         }
         self.rows.append(values)
         # Row number, date with weekday display, start and end time.
-        ttk.Label(frame, text=str(number + 1)).grid(row=row, column=0, sticky="e", padx=3)
+        number_label = ttk.Label(frame, text=str(number + 1))
+        number_label.grid(row=row, column=0, sticky="e", padx=3)
         date_entry = ttk.Entry(frame, textvariable=values["date"], width=11)
         date_entry.grid(row=row, column=1, padx=3, pady=2)
-        ttk.Label(frame, textvariable=values["weekday"], width=4).grid(row=row, column=2, padx=3)
+        weekday_label = ttk.Label(frame, textvariable=values["weekday"], width=4)
+        weekday_label.grid(row=row, column=2, padx=3)
         start_entry = ttk.Entry(frame, textvariable=values["start"], width=6)
         start_entry.grid(row=row, column=3, padx=3)
         end_entry = ttk.Entry(frame, textvariable=values["end"], width=6)
@@ -533,15 +565,23 @@ class ScheduleWindow(tk.Toplevel):
             widget.bind("<Button-1>", lambda _event, w=widget, v=values[key]:
                         self.after_idle(lambda: TimePicker(self, w, v)))
         # Length display, channel selection, title, weekly flag and clear button.
-        ttk.Label(frame, textvariable=values["length"], width=7).grid(row=row, column=5, padx=3)
-        ttk.Combobox(frame, textvariable=values["channel"], values=self.channels,
-                     state="readonly", width=22).grid(row=row, column=6, padx=3)
-        ttk.Entry(frame, textvariable=values["title"], width=34).grid(row=row, column=7, padx=3)
+        length_label = ttk.Label(frame, textvariable=values["length"], width=7)
+        length_label.grid(row=row, column=5, padx=3)
+        channel_box = ttk.Combobox(frame, textvariable=values["channel"], values=self.channels,
+                                   state="readonly", width=22)
+        channel_box.grid(row=row, column=6, padx=3)
+        title_entry = ttk.Entry(frame, textvariable=values["title"], width=34)
+        title_entry.grid(row=row, column=7, padx=3)
+        self.row_widgets.append([
+            (number_label, "TLabel"), (date_entry, "TEntry"), (weekday_label, "TLabel"),
+            (start_entry, "TEntry"), (end_entry, "TEntry"), (length_label, "TLabel"),
+            (channel_box, "TCombobox"), (title_entry, "TEntry"),
+        ])
         ttk.Checkbutton(frame, variable=values["weekly"]).grid(row=row, column=8, padx=3)
         ttk.Button(frame, text="✕", width=2,
                    command=lambda v=values: self._clear_row(v)).grid(row=row, column=9, padx=3)
-        # Recompute weekday and length whenever date or times change.
-        for key in ("date", "start", "end"):
+        # Recompute weekday, length and colour whenever date, times or the weekly flag change.
+        for key in ("date", "start", "end", "weekly"):
             values[key].trace_add("write", lambda *_args, v=values: self._update_row(v))
         self._update_row(values)
 
@@ -552,12 +592,32 @@ class ScheduleWindow(tk.Toplevel):
         # Weekday of the entered date; the length needs date, start and end.
         day = parse_date(values["date"].get())
         values["weekday"].set(self.weekdays[day.weekday()] if day is not None else "")
+        self._colour_row(values)
         times = entry_times(self._entry(values))
         if times is None:
             values["length"].set("")
             return
         minutes = int((times[1] - times[0]).total_seconds() // 60)
         values["length"].set(f"{minutes // 60}:{minutes % 60:02d} h")
+
+    # Inputs: values.
+    # Returns: None.
+    # Purpose: Show the text of a row in light red if the entry lies in the past.
+    def _colour_row(self, values: dict[str, tk.Variable]) -> None:
+        index = self.rows.index(values)
+        if index >= len(self.row_widgets):
+            return
+        past = entry_is_past(self._entry(values), datetime.now())
+        for widget, normal in self.row_widgets[index]:
+            widget.configure(style=("Past." + normal) if past else normal)
+
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Re-colour all rows regularly, as entries pass while the window is open.
+    def _refresh_past(self) -> None:
+        for values in self.rows:
+            self._colour_row(values)
+        self.past_after_id = self.after(30_000, self._refresh_past)
 
     # Inputs: values.
     # Returns: None.
@@ -582,6 +642,13 @@ class ScheduleWindow(tk.Toplevel):
     # Returns: None.
     # Purpose: Report position and size before the window closes.
     def destroy(self) -> None:
+        # Stop the periodic re-colouring of past entries.
+        if getattr(self, "past_after_id", None) is not None:
+            try:
+                self.after_cancel(self.past_after_id)
+            except tk.TclError:
+                pass
+            self.past_after_id = None
         # Report the geometry only once and only if it has the expected "WxH+X+Y" form.
         if self.on_geometry is not None:
             try:

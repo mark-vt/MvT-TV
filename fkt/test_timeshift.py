@@ -427,6 +427,16 @@ class ScheduleTest(unittest.TestCase):
                          [(datetime(2027, 1, 14, 20, 10), datetime(2027, 1, 14, 22, 2))])
         self.assertEqual(self.due(entry, datetime(2027, 1, 15, 20, 30)), [])
 
+    # One-time entries count as past by date or end time; weekly ones never do.
+    def test_entry_is_past(self) -> None:
+        now = datetime(2026, 12, 31, 19, 30)
+        past = rec_schedule.entry_is_past
+        self.assertTrue(past(rec_schedule.ScheduleEntry("30.12.2026", "", "", "", "ARD"), now))
+        self.assertTrue(past(rec_schedule.ScheduleEntry("31.12.2026", "18:00", "19:30", "", "ARD"), now))
+        self.assertFalse(past(rec_schedule.ScheduleEntry("31.12.2026", "18:00", "19:31", "", "ARD"), now))
+        self.assertFalse(past(rec_schedule.ScheduleEntry("31.12.2026", "23:00", "1:00", "", "ARD"), now))
+        self.assertFalse(past(rec_schedule.ScheduleEntry("1.12.2026", "18:00", "19:00", "", "ARD", True), now))
+
     # Proves saved window geometries are moved/shrunk to fit the screen and respect minimum sizes.
     def test_fit_geometry_keeps_the_window_on_screen(self) -> None:
         fit = rec_schedule.fit_geometry

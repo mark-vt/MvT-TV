@@ -1214,16 +1214,16 @@
     "Programmer des enregistrements"
   ],
   "Text0601": [
-    "Pre-Rec (min)",
-    "Pre-rec (min)",
-    "Pre-grabación (min)",
-    "Pré-enregistrement (min)"
+    "Pre-Rec (min):",
+    "Pre-rec (min):",
+    "Pre-grabación (min):",
+    "Pré-enregistrement (min) :"
   ],
   "Text0602": [
-    "Post-Rec (min)",
-    "Post-rec (min)",
-    "Post-grabación (min)",
-    "Post-enregistrement (min)"
+    "Post-Rec (min):",
+    "Post-rec (min):",
+    "Post-grabación (min):",
+    "Post-enregistrement (min) :"
   ],
   "Text0603": [
     "Jede Aufnahme beginnt um Pre-Rec früher und endet um Post-Rec später als angegeben (0…120 min).",
