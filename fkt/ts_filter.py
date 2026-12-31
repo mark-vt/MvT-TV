@@ -214,6 +214,24 @@ class TSIndex:
             pos = bisect.bisect_right(times, stream_time) - 1
             return self.entries[max(0, pos)]
 
+    # Inputs: position.
+    # Returns: TSIndexEntry | None.
+    # Purpose: Return the first entry at or after a byte position.
+    def entry_from_position(self, position: int) -> TSIndexEntry | None:
+        with self.lock:
+            pos = bisect.bisect_left(self.entries, position, key=lambda entry: entry.position)
+            return self.entries[pos] if pos < len(self.entries) else None
+
+    # Inputs: position.
+    # Returns: tuple[float, int] | None.
+    # Purpose: First keyframe (PTS seconds, byte position) at or after a byte position.
+    def keyframe_from_position(self, position: int) -> tuple[float, int] | None:
+        with self.lock:
+            pos = bisect.bisect_left(self.keyframe_positions, position)
+            if pos >= len(self.keyframe_positions):
+                return None
+            return self.keyframe_pts[pos], self.keyframe_positions[pos]
+
 
 @dataclass
 class ProgramInfo:

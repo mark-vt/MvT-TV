@@ -39,6 +39,9 @@ SETTING_HELP = {
     "timeshift_size_gb": "Text0418",
     "timeshift_ram_size_gb": "Text0419",
     "recording_directory": "Text0420",
+    "recording_max_gb": "Text0445",
+    "ffmpeg_path": "Text0446",
+    "rec_parallel_timeshift": "Text0447",
     "mpv_path": "Text0421",
     "vlc_path": "Text0422",
     "probe_s": "Text0423",
@@ -109,6 +112,8 @@ class SettingsDialog(tk.Toplevel):
             ("Text0317", "timeshift_size_gb"),
             ("Text0318", "timeshift_ram_size_gb"),
             ("Text0319", "recording_directory"),
+            ("Text0336", "recording_max_gb"),
+            ("Text0337", "ffmpeg_path"),
             ("Text0320", "mpv_path"),
             ("Text0321", "vlc_path"),
             ("Text0322", "probe_s"),
@@ -249,11 +254,14 @@ class SettingsDialog(tk.Toplevel):
         self.adaptive_var = tk.BooleanVar(value=self.config.get("adaptive_speed").lower() == "true")
         self.list_autoclose_var = tk.BooleanVar(value=self.config.get("list_autoclose").lower() == "true")
         self.debug_var = tk.BooleanVar(value=self.config.get("debug_cli").lower() == "true")
+        self.rec_parallel_var = tk.BooleanVar(
+            value=self.config.get("rec_parallel_timeshift").lower() == "true")
         for text, variable, key in (
             (tr("Text0213"), self.ram_var, "timeshift_ram_phase"),
             (tr("Text0214"), self.adaptive_var, "adaptive_speed"),
             (tr("Text0215"), self.list_autoclose_var, "list_autoclose"),
             (tr("Text0216"), self.debug_var, "debug_cli"),
+            (tr("Text0230"), self.rec_parallel_var, "rec_parallel_timeshift"),
         ):
             check = ttk.Checkbutton(frame, text=text, variable=variable)
             check.grid(row=row, column=0, columnspan=3, sticky="w", pady=(0, 4))
@@ -274,7 +282,6 @@ class SettingsDialog(tk.Toplevel):
             "volume_up": "Text0509",
             "volume_down": "Text0510",
             "record": "Text0511",
-            "record_pause": "Text0512",
             "record_other": "Text0513",
             "fullscreen": "Text0514",
             "info": "Text0515",
@@ -431,6 +438,8 @@ class SettingsDialog(tk.Toplevel):
             int(self.vars["number_timeout_ms"].get())
             float(self.vars["timeshift_size_gb"].get())
             float(self.vars["timeshift_ram_size_gb"].get())
+            if float(self.vars["recording_max_gb"].get().replace(",", ".")) < 0:
+                raise ValueError("recording_max_gb")
             int(self.vars["now_next_timeout"].get())
             volume_step = int(self.vars["volume_step"].get())
             if not (1 <= volume_step <= 100):
@@ -491,6 +500,7 @@ class SettingsDialog(tk.Toplevel):
         self.config.set("view_start_mode", reverse_modes.get(self.view_mode_var.get(), "1"))
         self.config.set("list_autoclose", "true" if self.list_autoclose_var.get() else "false")
         self.config.set("debug_cli", "true" if self.debug_var.get() else "false")
+        self.config.set("rec_parallel_timeshift", "true" if self.rec_parallel_var.get() else "false")
 
         self.config.save()
         self.result = True

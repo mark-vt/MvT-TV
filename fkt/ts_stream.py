@@ -1,8 +1,8 @@
 """
 ts_stream.py
 ------------
-Local HTTP stream that exposes a selected range of the active MPEG-TS
-timeshift session.
+Local HTTP stream that exposes a selected position of an active MPEG-TS
+timeshift session (several sessions may be active, e.g. recordings).
 
 Part of MvT_TV.
 """
@@ -20,14 +20,13 @@ from fkt.ts_storage import HybridStorage
 
 
 class LocalStreamServer:
-    """Serve the active timeshift storage as a loopback MPEG-TS stream."""
+    """Serve the active timeshift storages as loopback MPEG-TS streams."""
 
     CHUNK_SIZE = 64 * 1024
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.session_id: str | None = None
-        self.storage: HybridStorage | None = None
+        self.storages: dict[str, HybridStorage] = {}
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -78,10 +77,13 @@ class LocalStreamServer:
         self.server_thread.start()
         self.port = self.server.server_address[1]
 
-    def attach(self, session_id: str | None, storage: HybridStorage | None) -> None:
+    def attach(self, session_id: str, storage: HybridStorage) -> None:
         with self.lock:
-            self.session_id = session_id
-            self.storage = storage
+            self.storages[session_id] = storage
+
+    def detach(self, session_id: str) -> None:
+        with self.lock:
+            self.storages.pop(session_id, None)
 
     @property
     def is_alive(self) -> bool:
@@ -91,9 +93,10 @@ class LocalStreamServer:
         if offset < 0:
             raise ValueError("Streamposition darf nicht negativ sein")
         with self.lock:
-            if self.session_id != session_id or self.storage is None:
+            storage = self.storages.get(session_id)
+            if storage is None:
                 raise RuntimeError("Kein aktiver Timeshift-Stream")
-            if offset % self.storage.packet:
+            if offset % storage.packet:
                 raise ValueError("Streamposition muss auf einem TS-Paket liegen")
         token = uuid.uuid4().hex
         return f"http://127.0.0.1:{self.port}/stream/{session_id}/{offset}/{token}"
@@ -105,12 +108,12 @@ class LocalStreamServer:
             return None
         session_id, offset = match.groups()
         with self.lock:
-            if session_id != self.session_id or self.storage is None:
-                return None
-            return self.storage, int(offset)
+            storage = self.storages.get(session_id)
+            return None if storage is None else (storage, int(offset))
 
     def close(self) -> None:
-        self.attach(None, None)
+        with self.lock:
+            self.storages.clear()
         self.server.shutdown()
         self.server.server_close()
         self.server_thread.join(timeout=5)

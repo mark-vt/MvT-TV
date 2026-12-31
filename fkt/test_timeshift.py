@@ -1,6 +1,6 @@
 """Tests of the timeshift core of MvT_TV (HybridStorage, TSFilter, local stream).
 
-Run: python3 -m unittest discover -s tests
+Run: python3 -m unittest discover -s fkt -p "test_*.py"
 """
 
 import os
@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fkt import ts_filter as tsf  # noqa: E402
 from fkt import ts_storage  # noqa: E402
 from fkt import ts_stream  # noqa: E402
+from fkt import rec_recorder  # noqa: E402
 
 PKT = tsf.TS_PACKET_SIZE
 
@@ -97,18 +99,55 @@ class HybridStorageTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: storage.snapshot().mode is ts_storage.StorageMode.DISK))
         self.assertEqual(sequence_numbers(storage.read(0, 1500 * PKT)), list(range(1500)))
 
-    def test_ring_overwrites_from_the_beginning(self) -> None:
+    def test_old_history_is_released_and_reads_as_null_packets(self) -> None:
+        self.patch_punch_step(0)
         storage = self.make(ram_packets=500, disk_packets=2000)
         self.write(storage, 0, 5000)
         self.assertTrue(wait_for(lambda: storage.snapshot().mode is ts_storage.StorageMode.DISK))
         state = storage.snapshot()
         self.assertEqual(state.valid_start, 3000 * PKT)
-        self.assertEqual(os.path.getsize(storage.config.disk_path), 2000 * PKT)
         self.assertEqual(sequence_numbers(storage.read(3000 * PKT, 2000 * PKT)), list(range(3000, 5000)))
-        # Overwritten history is replaced by aligned null packets.
+        # Released history is replaced by aligned null packets.
         old = storage.read(10 * PKT + 5, 3 * PKT)
         self.assertEqual(old, (ts_storage.TS_NULL_PACKET * 4)[5:5 + 3 * PKT])
         self.assertEqual(storage.used_bytes(), 2000 * PKT)
+        # The released range no longer occupies disk blocks.
+        self.assertTrue(wait_for(lambda: os.stat(storage.config.disk_path).st_blocks * 512
+                                 <= 2100 * PKT))
+
+    def test_retention_and_pin_keep_recorded_history(self) -> None:
+        storage = self.make(ram_packets=500, disk_packets=2000)
+        self.write(storage, 0, 1500)
+        storage.set_retention(None)
+        self.write(storage, 1500, 4000)
+        self.assertEqual(storage.snapshot().valid_start, 0)
+        self.assertEqual(sequence_numbers(storage.read(0, 5500 * PKT)), list(range(5500)))
+        # Back to timeshift while the recorded range is still being exported.
+        storage.set_pin(1000 * PKT)
+        storage.set_retention(2000 * PKT)
+        self.assertEqual(storage.snapshot().valid_start, 1000 * PKT)
+        self.write(storage, 5500, 100)
+        self.assertEqual(storage.snapshot().valid_start, 1000 * PKT)
+        storage.set_pin(None)
+        self.assertEqual(storage.snapshot().valid_start, 3600 * PKT)
+
+    def test_ram_only_storage_never_uses_the_disk(self) -> None:
+        config = ts_storage.TimeShiftConfig(
+            disk_limit=1024 * PKT, disk_path=Path(self.tmp.name) / "ram.ts",
+            block_size=50 * PKT, transition_queue_size=10_000, ram_only=True)
+        storage = ts_storage.HybridStorage(config)
+        storage.start()
+        self.addCleanup(storage.close)
+        self.write(storage, 0, 3000)
+        self.assertIs(storage.snapshot().mode, ts_storage.StorageMode.RAM)
+        self.assertFalse(config.disk_path.exists())
+        self.assertEqual(storage.snapshot().valid_start, (3000 - 1024) * PKT)
+        self.assertEqual(sequence_numbers(storage.read(2000 * PKT, 1000 * PKT)), list(range(2000, 3000)))
+
+    def patch_punch_step(self, value: int) -> None:
+        original = ts_storage.PUNCH_STEP
+        ts_storage.PUNCH_STEP = value
+        self.addCleanup(setattr, ts_storage, "PUNCH_STEP", original)
 
     def test_read_waits_at_live_end_and_returns_eof_after_close(self) -> None:
         storage = self.make(ram_packets=1000, disk_packets=10_000)
@@ -242,6 +281,40 @@ class TSFilterTest(unittest.TestCase):
         # A clear jump backwards (splice) starts a new time line.
         index.add_keyframe(4 * PKT, 50 * 90_000)
         self.assertEqual(index.keyframe_pts, [50.0])
+
+
+class RecordingTest(unittest.TestCase):
+    def test_filename_replaces_blanks_and_non_ascii(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            start = datetime(2026, 12, 31, 20, 15, 5)
+            path = rec_recorder.recording_filename(Path(directory), start, "Das Erste HD", "Tatort: Müll")
+            self.assertEqual(path.name, "2026-12-31_20_15_05_Das_Erste_HD_Tatort__M_ll.mp4")
+            path.touch()
+            again = rec_recorder.recording_filename(Path(directory), start, "Das Erste HD", "Tatort: Müll")
+            self.assertEqual(again.name, "2026-12-31_20_15_05_Das_Erste_HD_Tatort__M_ll_2.mp4")
+
+    def test_title_at_selects_running_event(self) -> None:
+        zone = datetime.now().astimezone().tzinfo
+        events = [{"start": datetime(2026, 1, 1, 20, 0, tzinfo=zone),
+                   "end": datetime(2026, 1, 1, 20, 15, tzinfo=zone), "title": "Tagesschau"}]
+        self.assertEqual(rec_recorder.title_at(events, datetime(2026, 1, 1, 20, 5)), "Tagesschau")
+        self.assertIsNone(rec_recorder.title_at(events, datetime(2026, 1, 1, 20, 15)))
+
+    def test_export_without_ffmpeg_writes_the_ts_range(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = ts_storage.TimeShiftConfig(
+                ram_limit=1000 * PKT, disk_limit=10_000 * PKT, disk_path=Path(directory) / "ts.ts",
+                block_size=50 * PKT, transition_queue_size=10_000)
+            storage = ts_storage.HybridStorage(config)
+            storage.start()
+            self.addCleanup(storage.close)
+            storage.put(packets(0, 300))
+            self.assertTrue(wait_for(lambda: storage.snapshot().published_position >= 300 * PKT))
+            job = rec_recorder.ExportJob(storage, 100 * PKT, 250 * PKT, Path(directory) / "rec" / "a.mp4",
+                                         ffmpeg=str(Path(directory) / "missing-ffmpeg"))
+            path = rec_recorder.export_recording(job)
+            self.assertEqual(path.suffix, ".ts")
+            self.assertEqual(sequence_numbers(path.read_bytes()), list(range(100, 250)))
 
 
 class LocalStreamServerTest(unittest.TestCase):

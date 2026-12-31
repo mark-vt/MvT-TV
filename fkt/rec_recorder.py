@@ -1,8 +1,10 @@
 """
 rec_recorder.py
 ---------------
-Recording: independent recorder of one programme and the dialog that
-asks when a running recording shall end.
+Recording: a recording is a timeshift session whose history is kept. When
+it ends, the recorded range (including the timeshift history that existed
+when REC was pressed) is exported to an MP4 file. Also contains the dialog
+that sets how long a running recording continues.
 
 Part of MvT_TV.
 """
@@ -10,121 +12,177 @@ Part of MvT_TV.
 from __future__ import annotations
 
 import re
-import threading
+import shutil
+import subprocess
+import tempfile
 import tkinter as tk
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import TYPE_CHECKING
+from typing import Callable
 
-from fkt.mvt_common import ByteQueue, tr
-from fkt.ts_filter import ProgramInfo, TSFilter
-
-if TYPE_CHECKING:
-    from fkt.inp_tuner import ReceiverLease
-    from MvT_TV import Channel
+from fkt.mvt_common import dprint, tr
+from fkt.ts_filter import TSIndex
+from fkt.ts_storage import HybridStorage
 
 
-class Recorder:
-    """Independent recording of one programme into a regular TS file.
+@dataclass
+class RecordingState:
+    """A running recording of one timeshift session."""
 
-    The recorder has its own programme filter and writer thread and does not
-    depend on the timeshift; switching the viewed channel does not affect it.
-    """
+    channel_name: str
+    # Oldest stored byte position when REC was pressed (prepended timeshift).
+    start_position: int
+    started_at: datetime
+    # EPG events of the programme service ({"start", "end", "title"}).
+    events: list[dict] = field(default_factory=list)
+    # Scheduled end (real time) and the Tk timer that ends the recording.
+    stop_at: datetime | None = None
+    stop_after_id: str | None = None
 
-    # Inputs: channel, filename.
-    # Returns: None.
-    # Purpose: Create the object and set up the values and resources it needs.
-    def __init__(self, channel: Channel, filename: Path) -> None:
-        self.channel = channel
-        self.filename = filename
-        self.file = filename.open("wb")
-        self.paused = False
-        self.error: str | None = None
-        self.lease: ReceiverLease | None = None
-        self.ts_filter = TSFilter(self._write, keep_si=True, on_pids=self._pids_found,
-                                  flush_bytes=1024 * 1024, flush_interval=1.0)
-        self.ts_filter.configure(ProgramInfo(set(channel.pids), channel.service_id))
-        self.queue = ByteQueue(64 * 1024 * 1024)
-        self.thread = threading.Thread(target=self._run, name="MvT-TV-Recorder", daemon=True)
-        self.thread.start()
 
-    # Inputs: data.
-    # Returns: None.
-    # Purpose: Receive consumer: queue raw TS data without blocking.
-    def feed(self, data: bytes) -> None:
-        if not self.queue.put(data) and not self.queue.closed:
-            self.error = tr("Text0071", bytes=self.queue.overflow_bytes)
+# Inputs: text.
+# Returns: str.
+# Purpose: Replace blanks, non-ASCII and other unsafe characters by "_".
+def safe_filename_part(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", text.strip())
 
-    def _run(self) -> None:
-        while True:
-            data = self.queue.get(timeout=1.0)
-            if data is None:
-                if self.queue.closed:
-                    break
-                self.ts_filter.flush()
-                continue
-            self.ts_filter.feed(data)
-        self.ts_filter.stop()
 
-    def _pids_found(self, pids: set[int]) -> None:
-        if self.lease is not None:
-            self.lease.add_pids(pids)
+# Inputs: events, when.
+# Returns: str | None.
+# Purpose: Title of the EPG event running at the given time.
+def title_at(events: list[dict], when: datetime) -> str | None:
+    when = when.astimezone()
+    for event in events:
+        if event["start"] <= when < event["end"]:
+            return str(event["title"])
+    return None
 
-    def _write(self, block: bytes) -> None:
-        if self.paused or self.file.closed:
-            return
+
+# Inputs: directory, start, channel, title.
+# Returns: Path.
+# Purpose: YYYY-MM-DD_HH_MM_SS_Sendername_Sendungsname.mp4 (unused name).
+def recording_filename(directory: Path, start: datetime, channel: str, title: str | None) -> Path:
+    parts = [f"{start:%Y-%m-%d_%H_%M_%S}", safe_filename_part(channel)]
+    if title:
+        parts.append(safe_filename_part(title))
+    stem = "_".join(part for part in parts if part)
+    path = directory / f"{stem}.mp4"
+    number = 2
+    while path.exists():
+        path = directory / f"{stem}_{number}.mp4"
+        number += 1
+    return path
+
+
+@dataclass
+class ExportJob:
+    """Range of a session's storage that is written to a recording file."""
+
+    storage: HybridStorage
+    start: int
+    end: int
+    filename: Path
+    ffmpeg: str
+
+
+# Inputs: index, start_position.
+# Returns: tuple[int, datetime | None].
+# Purpose: Begin the export at a keyframe and tell the wall time of that point.
+def export_start(index: TSIndex | None, start_position: int) -> tuple[int, datetime | None]:
+    if index is None:
+        return start_position, None
+    keyframe = index.keyframe_from_position(start_position)
+    position = keyframe[1] if keyframe is not None else start_position
+    entry = index.entry_from_position(position)
+    wall = datetime.fromtimestamp(entry.wall) if entry is not None and entry.wall else None
+    return position, wall
+
+
+# Inputs: job, cancelled.
+# Returns: Path.
+# Purpose: Remux the stored MPEG-TS range into the MP4 file (or a TS file
+#          when ffmpeg is missing); runs in a worker thread.
+def export_recording(job: ExportJob, cancelled: Callable[[], bool] = lambda: False) -> Path:
+    job.filename.parent.mkdir(parents=True, exist_ok=True)
+    chunk = 1024 * 1024
+
+    def chunks():
+        position = job.start
+        while position < job.end and not cancelled():
+            data = job.storage.read(position, min(chunk, job.end - position), wait=False)
+            if not data:
+                break
+            yield data
+            position += len(data)
+
+    ffmpeg = shutil.which(job.ffmpeg) or (job.ffmpeg if Path(job.ffmpeg).is_file() else None)
+    if ffmpeg is None:
+        target = job.filename.with_suffix(".ts")
+        dprint(f"[Aufnahme] ffmpeg fehlt – speichere {target.name} als MPEG-TS", flush=True)
+        with target.open("wb") as file:
+            for data in chunks():
+                file.write(data)
+        return target
+
+    partial = job.filename.with_name(job.filename.name + ".part")
+    # MP4 holds video and audio; DVB subtitles, teletext and data streams are dropped.
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+           "-fflags", "+genpts+discardcorrupt", "-f", "mpegts", "-i", "pipe:0",
+           "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-sn", "-dn",
+           "-f", "mp4", str(partial)]
+    dprint("[Aufnahme] " + " ".join(cmd), flush=True)
+    with tempfile.TemporaryFile() as log:
+        process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                   stderr=log)
+        assert process.stdin is not None
         try:
-            self.file.write(block)
-        except OSError as exc:
-            self.error = tr("Text0072", error=exc)
-
-    # Inputs: none.
-    # Returns: bool.
-    # Purpose: Pause or resume writing; returns the new pause state.
-    def toggle_pause(self) -> bool:
-        self.paused = not self.paused
-        return self.paused
-
-    # Inputs: none.
-    # Returns: None.
-    # Purpose: Stop receiving, write the remaining data and close the file.
-    def stop(self) -> None:
-        if self.lease is not None:
-            self.lease.release()
-            self.lease = None
-        self.queue.close()
-        self.thread.join(timeout=5)
-        if not self.file.closed:
-            self.file.flush()
-            self.file.close()
+            for data in chunks():
+                process.stdin.write(data)
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+        returncode = process.wait()
+        log.seek(0)
+        errors = log.read().decode("utf-8", "replace").strip()
+    if returncode != 0 or cancelled():
+        try:
+            partial.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(errors.splitlines()[-1] if errors else f"ffmpeg {returncode}")
+    partial.replace(job.filename)
+    return job.filename
 
 
-class RecordingStopDialog(tk.Toplevel):
-    """Ask when the running recording shall end (now or after a delay)."""
+class RecordingDurationDialog(tk.Toplevel):
+    """Ask how long the running recording continues (measured in real time)."""
 
-    # Delays in minutes; 0 = now. Up to 90 they are shown in minutes, then in hours.
-    CHOICES = (0, 5, 15, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 720)
+    # Durations in minutes. Up to 90 they are shown in minutes, then in hours.
+    CHOICES = (5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480, 600, 720)
 
     # Inputs: parent, channel_name, stop_at.
     # Returns: None.
-    # Purpose: Create the dialog; result holds the delay in minutes, "clear" or None.
+    # Purpose: Create the dialog; result holds the duration in minutes, "clear" or None.
     def __init__(self, parent: tk.Misc, channel_name: str, stop_at: datetime | None) -> None:
         super().__init__(parent)
-        self.title(tr("Text0073"))
+        self.title(tr("Text0089"))
         self.resizable(False, False)
         self.result: float | str | None = None
         frame = ttk.Frame(self, padding=12)
         frame.pack(fill="both", expand=True)
-        text = tr("Text0074", channel=channel_name)
+        text = tr("Text0090", channel=channel_name)
         if stop_at is not None:
             text += "\n" + tr("Text0075", time=f"{stop_at:%H:%M}")
         ttk.Label(frame, text=text).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
         for i, minutes in enumerate(self.CHOICES):
             row, column = divmod(i, 5)
-            if minutes == 0:
-                label = tr("Text0076")
-            elif minutes <= 90:
+            if minutes <= 90:
                 label = tr("Text0077", n=minutes)
             else:
                 label = tr("Text0078", n=minutes // 60)
@@ -163,7 +221,7 @@ class RecordingStopDialog(tk.Toplevel):
     # Purpose: Accept the user-defined duration if it can be parsed.
     def _choose_custom(self) -> None:
         minutes = self.parse_minutes(self.custom_var.get())
-        if minutes is None:
+        if minutes is None or minutes <= 0:
             messagebox.showerror(tr("Text0083"), tr("Text0084"), parent=self)
             return
         self._choose(minutes)

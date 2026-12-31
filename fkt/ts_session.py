@@ -1,8 +1,9 @@
 """
 ts_session.py
 -------------
-TimeShift: session life cycle and the manager that guarantees exactly
-one active session (spec chapter 9).
+TimeShift: session life cycle and the manager of the active sessions:
+the played session plus sessions that keep recording in the background
+(spec chapter 9).
 
 Part of MvT_TV.
 """
@@ -16,13 +17,16 @@ import uuid
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from fkt import mvt_common
 from fkt.mvt_common import ByteQueue, tr
 from fkt.ts_filter import ProgramInfo, TSFilter, TSIndex
 from fkt.ts_storage import HybridStorage, StorageMode, TimeShiftConfig
 from fkt.ts_stream import LocalStreamServer
+
+if TYPE_CHECKING:
+    from fkt.inp_tuner import ReceiverLease
 
 
 class SessionState(Enum):
@@ -37,7 +41,12 @@ class SessionState(Enum):
 
 @dataclass
 class TimeShiftSession:
-    """The single active timeshift session of one programme (spec chapter 9)."""
+    """Timeshift session of one programme (spec chapter 9).
+
+    A recording is a session whose history is kept (and exported) instead of
+    being released; it may continue in the background while another
+    channel is played.
+    """
 
     session_id: str
     channel_id: str
@@ -54,6 +63,15 @@ class TimeShiftSession:
     input_queue: ByteQueue | None = field(default=None, repr=False)
     filter_thread: threading.Thread | None = field(default=None, repr=False)
     on_pids: Callable[[set[int]], None] | None = field(default=None, repr=False)
+    # Receiver lease that feeds this session.
+    lease: ReceiverLease | None = field(default=None, repr=False)
+    channel_index: int = -1
+    # False: short live buffer only (no seeking, no recording).
+    timeshift_enabled: bool = True
+    # Recording state (owned by the application) or None.
+    recording: Any = field(default=None, repr=False)
+    # Number of running exports that still read from this session.
+    exports: int = 0
 
     # Inputs: program_info.
     # Returns: None.
@@ -126,7 +144,7 @@ class TimeShiftSession:
             self.disk_position = st.write_position - st.transition_position + st.copied_position
         else:
             self.ram_position = 0
-            self.disk_position = min(st.write_position, self.storage.disk_limit)
+            self.disk_position = st.write_position - st.valid_start
         if self.index is not None and st.valid_start:
             self.index.prune(st.valid_start)
         if st.error is not None:
@@ -138,12 +156,23 @@ class TimeShiftSession:
         else:
             self.state = SessionState.DISK_ACTIVE
 
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Release the receiver; stored data stays readable.
+    def release_source(self) -> None:
+        lease, self.lease = self.lease, None
+        if lease is not None:
+            lease.release()
+        if self.input_queue is not None:
+            self.input_queue.close()
+
     # Inputs: wait.
     # Returns: None.
     # Purpose: End the session: stop filter and writer, free RAM, delete the file.
     def stop(self, wait: bool = False) -> None:
         if self.state is SessionState.STOPPED:
             return
+        self.release_source()
         self.state = SessionState.STOPPING
         if self.input_queue is not None:
             self.input_queue.close()
@@ -155,32 +184,21 @@ class TimeShiftSession:
 
 
 class TimeShiftManager:
-    """Owns the local stream server and exactly one active session."""
+    """Owns the local stream server and all active sessions."""
 
     # Inputs: none.
     # Returns: None.
     # Purpose: Create the object and set up the values and resources it needs.
     def __init__(self) -> None:
         self.stream = LocalStreamServer()
-        self.session: TimeShiftSession | None = None
+        self.sessions: dict[str, TimeShiftSession] = {}
         self.cleaned_directories: set[Path] = set()
 
-    # Inputs: none.
+    # Inputs: session, position.
     # Returns: str.
-    # Purpose: URL of the selected point in the active timeshift stream.
-    @property
-    def source_url(self) -> str:
-        session = self.session
-        if session is None:
-            raise RuntimeError("Kein aktiver Timeshift-Stream")
-        return self.stream.source_url(session.session_id, 0)
-
-    # Inputs: position.
-    # Returns: str.
-    # Purpose: URL of a selected byte position in the active stream.
-    def stream_url(self, position: int) -> str:
-        session = self.session
-        if session is None:
+    # Purpose: URL of a selected byte position in a session's stream.
+    def stream_url(self, session: TimeShiftSession, position: int) -> str:
+        if session.session_id not in self.sessions:
             raise RuntimeError("Kein aktiver Timeshift-Stream")
         return self.stream.source_url(session.session_id, position)
 
@@ -216,11 +234,10 @@ class TimeShiftManager:
 
     # Inputs: channel_id, program_info, config, on_pids.
     # Returns: TimeShiftSession.
-    # Purpose: End the previous session and start a new RAM session.
+    # Purpose: Start an additional session; existing sessions keep running.
     def start_session(self, channel_id: str, program_info: ProgramInfo,
                       config: TimeShiftConfig,
                       on_pids: Callable[[set[int]], None] | None = None) -> TimeShiftSession:
-        self.stop_session()
         self._cleanup_directory(config.disk_path.parent)
         session_id = uuid.uuid4().hex[:12]
         config = replace(config, disk_path=config.disk_path.parent / f"{mvt_common.APP_NAME}-timeshift-{session_id}.ts")
@@ -229,22 +246,24 @@ class TimeShiftManager:
             start_time=time.time(), config=config, on_pids=on_pids,
         )
         session.start(program_info)
-        self.session = session
+        self.sessions[session_id] = session
         self.stream.attach(session.session_id, session.storage)
         return session
 
-    # Inputs: wait.
+    # Inputs: session, wait.
     # Returns: None.
-    # Purpose: End the active session and detach the stream source.
-    def stop_session(self, wait: bool = False) -> None:
-        session, self.session = self.session, None
-        self.stream.attach(None, None)
-        if session is not None:
-            session.stop(wait=wait)
+    # Purpose: End a session and detach its stream source.
+    def stop_session(self, session: TimeShiftSession | None, wait: bool = False) -> None:
+        if session is None:
+            return
+        self.sessions.pop(session.session_id, None)
+        self.stream.detach(session.session_id)
+        session.stop(wait=wait)
 
     # Inputs: none.
     # Returns: None.
     # Purpose: Program end: remove all timeshift data and stop the stream server.
     def shutdown(self) -> None:
-        self.stop_session(wait=True)
+        for session in list(self.sessions.values()):
+            self.stop_session(session, wait=True)
         self.stream.close()

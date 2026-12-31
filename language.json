@@ -196,10 +196,10 @@
     "Démarrez une chaîne avant d'enregistrer"
   ],
   "Text0061": [
-    "Es läuft bereits eine Aufnahme (Aufnahme-Taste fragt nach dem Ende)",
-    "A recording is already running (the record key asks when to end it)",
-    "Ya hay una grabación en curso (la tecla de grabación pregunta cuándo terminarla)",
-    "Un enregistrement est déjà en cours (la touche d'enregistrement demande quand l'arrêter)"
+    "Dieser Sender wird bereits aufgenommen",
+    "This channel is already being recorded",
+    "Este canal ya se está grabando",
+    "Cette chaîne est déjà en cours d'enregistrement"
   ],
   "Text0062": [
     "Sender für die Aufnahme wählen",
@@ -215,10 +215,10 @@
     "Erreur d'enregistrement"
   ],
   "Text0065": [
-    "Aufnahme: {channel} → {file}",
-    "Recording: {channel} → {file}",
-    "Grabando: {channel} → {file}",
-    "Enregistrement : {channel} → {file}"
+    "● Aufnahme läuft: {channel}",
+    "● Recording: {channel}",
+    "● Grabando: {channel}",
+    "● Enregistrement : {channel}"
   ],
   "Text0066": [
     "Geplantes Aufnahmeende aufgehoben",
@@ -232,31 +232,6 @@
     "La grabación termina a las {time}",
     "L'enregistrement se termine à {time}"
   ],
-  "Text0068": [
-    "Aufnahme beendet",
-    "Recording stopped",
-    "Grabación terminada",
-    "Enregistrement terminé"
-  ],
-  "Text0069": [
-    "Aufnahme pausiert",
-    "Recording paused",
-    "Grabación en pausa",
-    "Enregistrement en pause"
-  ],
-  "Text0070": ["Aufnahme läuft", "Recording", "Grabando", "Enregistrement en cours"],
-  "Text0071": [
-    "Aufnahme-Queue übergelaufen – {bytes} Bytes verloren",
-    "Recording queue overflow – {bytes} bytes lost",
-    "Desbordamiento de la cola de grabación – {bytes} bytes perdidos",
-    "Débordement de la file d'enregistrement – {bytes} octets perdus"
-  ],
-  "Text0072": [
-    "Aufnahme-Schreibfehler: {error}",
-    "Recording write error: {error}",
-    "Error de escritura de la grabación: {error}",
-    "Erreur d'écriture de l'enregistrement : {error}"
-  ],
   "Text0073": [
     "Aufnahme beenden?",
     "Stop recording?",
@@ -264,10 +239,10 @@
     "Arrêter l'enregistrement ?"
   ],
   "Text0074": [
-    "Aufnahme von „{channel}“ beenden?",
-    "Stop recording of “{channel}”?",
-    "¿Terminar la grabación de «{channel}»?",
-    "Arrêter l'enregistrement de « {channel} » ?"
+    "Aufnahme von „{channel}“ wirklich beenden?\nAlles bis jetzt Aufgezeichnete wird als MP4 gespeichert.",
+    "Really stop recording “{channel}”?\nEverything recorded so far is saved as MP4.",
+    "¿Terminar realmente la grabación de «{channel}»?\nTodo lo grabado hasta ahora se guarda como MP4.",
+    "Arrêter vraiment l'enregistrement de « {channel} » ?\nTout ce qui a été enregistré est sauvegardé en MP4."
   ],
   "Text0075": [
     "Geplantes Ende: {time}",
@@ -275,7 +250,6 @@
     "Fin programado: {time}",
     "Fin programmée : {time}"
   ],
-  "Text0076": ["sofort", "now", "ahora", "maintenant"],
   "Text0077": ["{n} min", "{n} min", "{n} min", "{n} min"],
   "Text0078": ["{n} h", "{n} h", "{n} h", "{n} h"],
   "Text0079": [
@@ -303,6 +277,78 @@
     "Please enter minutes (75), hours:minutes (1:30) or values like 2h, 45m, 1h15m.",
     "Introduzca minutos (75), horas:minutos (1:30) o valores como 2h, 45m, 1h15m.",
     "Saisissez des minutes (75), heures:minutes (1:30) ou des valeurs comme 2h, 45m, 1h15m."
+  ],
+  "Text0085": [
+    " · ohne TimeShift (Aufnahme läuft)",
+    " · no timeshift (recording running)",
+    " · sin timeshift (grabación en curso)",
+    " · sans timeshift (enregistrement en cours)"
+  ],
+  "Text0086": [
+    "Senderwechsel nicht möglich",
+    "Channel change not possible",
+    "Cambio de canal imposible",
+    "Changement de chaîne impossible"
+  ],
+  "Text0087": [
+    "Für einen weiteren Sender ist kein Stream frei ({error}).\nBitte zuerst die Aufnahme beenden, um den Sender zu wechseln.",
+    "No further stream is available for another channel ({error}).\nPlease stop the recording first to change the channel.",
+    "No hay otro stream disponible para otro canal ({error}).\nTermine primero la grabación para cambiar de canal.",
+    "Aucun autre flux n'est disponible pour une autre chaîne ({error}).\nArrêtez d'abord l'enregistrement pour changer de chaîne."
+  ],
+  "Text0088": [
+    "Keine Aufnahme auf diesem Sender, solange eine andere Aufnahme läuft (Einstellung)",
+    "No recording on this channel while another recording is running (setting)",
+    "No se puede grabar este canal mientras otra grabación está en curso (ajuste)",
+    "Pas d'enregistrement sur cette chaîne tant qu'un autre enregistrement est en cours (paramètre)"
+  ],
+  "Text0089": [
+    "Aufnahmedauer",
+    "Recording duration",
+    "Duración de la grabación",
+    "Durée d'enregistrement"
+  ],
+  "Text0090": [
+    "Wie lange soll die Aufnahme von „{channel}“ noch laufen?",
+    "How much longer shall the recording of “{channel}” run?",
+    "¿Cuánto tiempo más debe durar la grabación de «{channel}»?",
+    "Combien de temps l'enregistrement de « {channel} » doit-il encore durer ?"
+  ],
+  "Text0091": [
+    "Aufnahme beendet – speichere {file} …",
+    "Recording stopped – saving {file} …",
+    "Grabación terminada – guardando {file} …",
+    "Enregistrement terminé – sauvegarde de {file} …"
+  ],
+  "Text0092": [
+    "Aufnahme gespeichert: {file}",
+    "Recording saved: {file}",
+    "Grabación guardada: {file}",
+    "Enregistrement sauvegardé : {file}"
+  ],
+  "Text0093": [
+    "Die Aufnahme {file} konnte nicht gespeichert werden:\n{error}",
+    "The recording {file} could not be saved:\n{error}",
+    "No se pudo guardar la grabación {file}:\n{error}",
+    "L'enregistrement {file} n'a pas pu être sauvegardé :\n{error}"
+  ],
+  "Text0094": [
+    "Kein TimeShift auf diesem Sender, solange eine Aufnahme läuft (Einstellung)",
+    "No timeshift on this channel while a recording is running (setting)",
+    "Sin timeshift en este canal mientras haya una grabación en curso (ajuste)",
+    "Pas de timeshift sur cette chaîne tant qu'un enregistrement est en cours (paramètre)"
+  ],
+  "Text0096": [
+    "Laufende Aufnahmen werden beendet und gespeichert. Programm beenden?",
+    "Running recordings will be stopped and saved. Quit the program?",
+    "Las grabaciones en curso se terminarán y guardarán. ¿Salir del programa?",
+    "Les enregistrements en cours seront arrêtés et sauvegardés. Quitter le programme ?"
+  ],
+  "Text0097": [
+    "Aufnahmen werden gespeichert …",
+    "Saving recordings …",
+    "Guardando grabaciones …",
+    "Sauvegarde des enregistrements …"
   ],
 
   "#Programminformationen (Now & Next, Info-Fenster)": [],
@@ -504,6 +550,12 @@
     "Posición de lectura {position} incorrecta",
     "Position de lecture {position} incorrecte"
   ],
+  "Text0162": [
+    "Dateisystem kann alte TimeShift-Daten nicht freigeben – die Datei wächst weiter",
+    "File system cannot release old timeshift data – the file keeps growing",
+    "El sistema de archivos no puede liberar datos antiguos del timeshift – el archivo sigue creciendo",
+    "Le système de fichiers ne peut pas libérer les anciennes données du timeshift – le fichier continue de croître"
+  ],
 
   "#Einstellungen: Dialog": [],
   "Text0200": ["{app} Einstellungen", "{app} settings", "Ajustes de {app}", "Paramètres {app}"],
@@ -611,6 +663,12 @@
   "Text0227": ["rechts oben", "top right", "arriba a la derecha", "en haut à droite"],
   "Text0228": ["links unten", "bottom left", "abajo a la izquierda", "en bas à gauche"],
   "Text0229": ["rechts unten", "bottom right", "abajo a la derecha", "en bas à droite"],
+  "Text0230": [
+    "TimeShift und weitere Aufnahme auf einem anderen Sender während einer Aufnahme",
+    "Timeshift and a further recording on another channel during a recording",
+    "Timeshift y otra grabación en otro canal durante una grabación",
+    "Timeshift et autre enregistrement sur une autre chaîne pendant un enregistrement"
+  ],
 
   "#Einstellungen: Feldbezeichnungen": [],
   "Text0300": ["M3U-Datei", "M3U file", "Archivo M3U", "Fichier M3U"],
@@ -696,10 +754,10 @@
     "Répertoire du timeshift"
   ],
   "Text0317": [
-    "Timeshift-Ringpuffer auf Datenträger (GB)",
-    "Timeshift ring buffer on disk (GB)",
-    "Búfer circular de timeshift en disco (GB)",
-    "Tampon circulaire du timeshift sur disque (Go)"
+    "Timeshift-Speicher auf Datenträger (GB)",
+    "Timeshift storage on disk (GB)",
+    "Almacenamiento de timeshift en disco (GB)",
+    "Stockage timeshift sur disque (Go)"
   ],
   "Text0318": [
     "Timeshift-RAM-Phase (GB)",
@@ -904,10 +962,10 @@
     "Répertoire du fichier timeshift. Il n'est créé que lorsque la phase RAM est pleine et est supprimé au changement de chaîne et à la fermeture du programme."
   ],
   "Text0418": [
-    "Größe der Timeshift-Datei auf dem Datenträger. Ist sie voll, wird sie von vorne überschrieben.",
-    "Size of the timeshift file on disk. When it is full, it is overwritten from the beginning.",
-    "Tamaño del archivo de timeshift en disco. Cuando está lleno, se sobrescribe desde el principio.",
-    "Taille du fichier timeshift sur disque. Lorsqu'il est plein, il est écrasé depuis le début."
+    "So viel TimeShift-Verlauf wird auf dem Datenträger gehalten. Älteres wird freigegeben (eine laufende Aufnahme hält ihre Daten bis zum Speichern).",
+    "This much timeshift history is kept on disk. Older data is released (a running recording keeps its data until it is saved).",
+    "Cantidad de historial de timeshift guardada en disco. Lo más antiguo se libera (una grabación en curso conserva sus datos hasta guardarse).",
+    "Historique timeshift conservé sur disque. Les données plus anciennes sont libérées (un enregistrement en cours garde ses données jusqu'à la sauvegarde)."
   ],
   "Text0419": [
     "So viele GB einer Sendung bleiben zuerst im RAM (höchstens die Hälfte des freien Speichers).",
@@ -916,10 +974,10 @@
     "Autant de Go d'un programme restent d'abord en RAM (au maximum la moitié de la mémoire libre)."
   ],
   "Text0420": [
-    "Verzeichnis für Aufnahmen (MPEG-TS-Dateien).",
-    "Directory for recordings (MPEG-TS files).",
-    "Directorio para las grabaciones (archivos MPEG-TS).",
-    "Répertoire des enregistrements (fichiers MPEG-TS)."
+    "Verzeichnis für Aufnahmen (MP4-Dateien).",
+    "Directory for recordings (MP4 files).",
+    "Directorio de grabaciones (archivos MP4).",
+    "Répertoire des enregistrements (fichiers MP4)."
   ],
   "Text0421": [
     "Programmname oder Pfad von mpv.",
@@ -1017,6 +1075,18 @@
     "Ocultar el puntero del ratón tras (s)",
     "Masquer le pointeur après (s)"
   ],
+  "Text0336": [
+    "Max. Aufnahmegröße (GB, 0 = unbegrenzt)",
+    "Max. recording size (GB, 0 = unlimited)",
+    "Tamaño máx. de grabación (GB, 0 = ilimitado)",
+    "Taille max. d'enregistrement (Go, 0 = illimitée)"
+  ],
+  "Text0337": [
+    "ffmpeg-Pfad",
+    "ffmpeg path",
+    "Ruta de ffmpeg",
+    "Chemin de ffmpeg"
+  ],
   "Text0436": [
     "Player für die Wiedergabe. mpv ist vollständig unterstützt, VLC nur eingeschränkt.",
     "Player used for playback. mpv is fully supported, VLC only partially.",
@@ -1071,6 +1141,24 @@
     "Tiempo sin movimiento antes de ocultar el puntero en los modos maximizado y pantalla completa (0 = desactivado).",
     "Durée sans mouvement avant de masquer le pointeur en mode maximisé et plein écran (0 = désactivé)."
   ],
+  "Text0445": [
+    "Größte Aufnahme in GB. Wird sie überschritten, wird der älteste Teil der Aufnahme verworfen. 0 = unbegrenzt.",
+    "Largest recording in GB. Beyond it, the oldest part of the recording is dropped. 0 = unlimited.",
+    "Grabación máxima en GB. Si se supera, se descarta la parte más antigua. 0 = ilimitado.",
+    "Enregistrement maximal en Go. Au-delà, la partie la plus ancienne est supprimée. 0 = illimité."
+  ],
+  "Text0446": [
+    "ffmpeg speichert Aufnahmen als MP4 (Video und Ton, ohne Untertitel/Videotext). Fehlt ffmpeg, wird eine .ts-Datei gespeichert.",
+    "ffmpeg saves recordings as MP4 (video and audio, without subtitles/teletext). Without ffmpeg a .ts file is saved.",
+    "ffmpeg guarda las grabaciones como MP4 (vídeo y audio, sin subtítulos/teletexto). Sin ffmpeg se guarda un archivo .ts.",
+    "ffmpeg enregistre en MP4 (vidéo et son, sans sous-titres/télétexte). Sans ffmpeg, un fichier .ts est enregistré."
+  ],
+  "Text0447": [
+    "Ein: Während eine Aufnahme läuft, hat ein anderer Sender normalen TimeShift und kann ebenfalls aufgenommen werden. Aus: Nur Live-Wiedergabe ohne TimeShift/Aufnahme (weniger Systemlast).",
+    "On: while a recording runs, another channel has normal timeshift and can be recorded too. Off: live playback only, without timeshift/recording (less system load).",
+    "Activado: durante una grabación, otro canal tiene timeshift normal y también puede grabarse. Desactivado: solo directo, sin timeshift/grabación (menos carga).",
+    "Activé : pendant un enregistrement, une autre chaîne a un timeshift normal et peut aussi être enregistrée. Désactivé : direct uniquement, sans timeshift/enregistrement (moins de charge)."
+  ],
 
   "#Einstellungen: Tastenkürzel": [],
   "Text0500": ["Start", "Start", "Iniciar", "Démarrer"],
@@ -1095,12 +1183,6 @@
   "Text0509": ["Lautstärke +", "Volume +", "Volumen +", "Volume +"],
   "Text0510": ["Lautstärke -", "Volume -", "Volumen -", "Volume -"],
   "Text0511": ["Aufnahme", "Record", "Grabar", "Enregistrer"],
-  "Text0512": [
-    "Aufnahme Pause/Weiter",
-    "Pause/resume recording",
-    "Pausar/reanudar grabación",
-    "Pause/reprise de l'enregistrement"
-  ],
   "Text0513": [
     "Anderen Sender aufnehmen",
     "Record another channel",

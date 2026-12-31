@@ -45,6 +45,26 @@ class ReceiverLease:
     def add_pids(self, pids: set[int]) -> None:
         self.manager._add_pids(self, pids)
 
+    # Inputs: consumer.
+    # Returns: None.
+    # Purpose: Attach another consumer to the running receiver.
+    def add_consumer(self, consumer: Callable[[bytes], None]) -> None:
+        with self.manager.lock:
+            if self.released or consumer in self.consumers:
+                return
+            self.consumers.append(consumer)
+            self.receiver.add_consumer(consumer)
+
+    # Inputs: consumer.
+    # Returns: None.
+    # Purpose: Detach a consumer; the receiver keeps running for the others.
+    def remove_consumer(self, consumer: Callable[[bytes], None]) -> None:
+        with self.manager.lock:
+            if consumer not in self.consumers:
+                return
+            self.consumers.remove(consumer)
+            self.receiver.remove_consumer(consumer)
+
     # Inputs: none.
     # Returns: None.
     # Purpose: Give the receiver back; it stops when nobody uses it any more.

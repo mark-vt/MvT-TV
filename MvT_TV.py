@@ -9,10 +9,10 @@ The program:
   * reads channels from an M3U playlist,
   * receives the MPEG-TS (SAT>IP RTSP/RTP, TVHeadend HTTP or /dev/dvb),
   * filters the selected programme and stores it in the timeshift:
-    first in RAM (memfd), then in a ring file on disk,
+    first in RAM (memfd), then in a disk file whose oldest part is released,
   * streams the selected timeshift position to the player over loopback HTTP,
   * displays the result in an embedded mpv (disp_mpv.py) or VLC (disp_vlc.py),
-  * records another programme independently of the timeshift,
+  * records by keeping the timeshift (including its history) and saves it as MP4,
   * provides keyboard and Tk controls,
   * stores settings and the last volume in an app-named config file.
 
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import configparser
 import queue
-import re
+import threading
 import shutil
 import sys
 import time
@@ -43,7 +43,8 @@ from fkt.epg_parser import DvbSiParser
 from fkt.inp_tuner import ReceiverLease, ThreadedConsumer, TunerManager
 from fkt.inp_tvh import open_tvh_url
 from fkt.mvt_common import dprint, tr
-from fkt.rec_recorder import Recorder, RecordingStopDialog
+from fkt.rec_recorder import (ExportJob, RecordingDurationDialog, RecordingState,
+                               export_recording, export_start, recording_filename, title_at)
 from fkt.ts_filter import PTS_HZ, PTS_WRAP, ProgramInfo
 from fkt.ts_session import SessionState, TimeShiftManager, TimeShiftSession
 from fkt.ts_storage import TimeShiftConfig, mem_available_bytes
@@ -121,7 +122,7 @@ DEFAULTS = {
     "timeshift_directory": str(Path.home() / ".cache" / APP_NAME),
     # First timeshift_ram_size_gb of a session stay in RAM (memfd), then disk.
     "timeshift_ram_phase": "true",
-    # Size of the disk ring; when full, it is overwritten from the beginning.
+    # Timeshift history kept on disk; older data is released.
     "timeshift_size_gb": "16",
     "timeshift_ram_size_gb": "2",
     "dvb_adapters": "auto",
@@ -131,6 +132,12 @@ DEFAULTS = {
     "player": "mpv",
     "vlc_path": "vlc",
     "recording_directory": str(Path.home() / "Videos" / APP_NAME),
+    # Largest recording in GB (0 = unlimited); beyond it the oldest part is dropped.
+    "recording_max_gb": "0",
+    # While a recording runs on another channel: timeshift (and a further
+    # recording) on the watched channel, or only a short live buffer.
+    "rec_parallel_timeshift": "true",
+    "ffmpeg_path": "ffmpeg",
     "key_start": "Return", "key_stop": "s", "key_pause": "space",
     "key_next": "n", "key_previous": "p", 
     "key_small_back": "Alt-Left",
@@ -139,7 +146,7 @@ DEFAULTS = {
     "key_big_forward": "Control-Right", 
     "key_volume_up": "Up",
     "key_volume_down": "Down", "key_record": "r", "key_fullscreen": "f",
-    "key_record_pause": "Control-r", "key_record_other": "Shift-R",
+    "key_record_other": "Shift-R",
     "key_info": "i", "key_live": "l",
     "key_aspect": "a", "key_channel_list": "Control-l",
     "list_width": "120", "list_font_size": "12", "list_autoclose": "true",
@@ -310,7 +317,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.timeshift: TimeShiftManager | None = None
         self.session: TimeShiftSession | None = None
         self.mpv: MpvDisplay | VlcDisplay | None = None
-        self.recording: Recorder | None = None
+        # Sessions that keep recording while another channel is played.
+        self.background: list[TimeShiftSession] = []
+        # Running MP4 exports (thread, job).
+        self.exports: list[tuple[threading.Thread, ExportJob]] = []
         self.epg_updates: queue.Queue = queue.Queue()
         self.dvb = DvbSiParser(self.on_now_next)
         self.now_next_window: tk.Toplevel | None = None
@@ -340,8 +350,9 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.last_received = -1
         self.last_received_at = 0.0
         self.reported_cc_errors = 0
-        self.recording_stop_after_id: str | None = None
-        self.recording_stop_at: datetime | None = None
+        # Results of finished exports (from worker threads) and their poll timer.
+        self.export_results: queue.Queue = queue.Queue()
+        self.export_poll_id: str | None = None
         # Channel list mode: "watch" tunes the channel, "record" records it.
         self.list_purpose = "watch"
 
@@ -595,7 +606,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             "volume_up": lambda: self.change_volume(self.volume_step()),
             "volume_down": lambda: self.change_volume(-self.volume_step()),
             "record": self.toggle_recording, "fullscreen": self.toggle_fullscreen,
-            "record_pause": self.toggle_recording_pause,
             "record_other": self.choose_recording_channel,
             "info": self.toggle_program_info,
             "live": self.go_live,
@@ -818,9 +828,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
 
         self.start_channel(self.channel_index)
 
-    # Stop the timeshift session while keeping the application window open.
-    # A running recording is independent and continues. Channel changes may
-    # preserve the player process until its replacement stream is ready.
+    # Stop playback of the current channel while keeping the window open.
+    # A recording session is not ended: it continues in the background
+    # (spec). Channel changes may preserve the player process until its
+    # replacement stream is ready.
     # Inputs: wait_cleanup, preserve_player.
     # Returns: None.
     # Purpose: Stop the relevant player or service and release its resources.
@@ -844,10 +855,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if self.mpv and not preserve_player:
             self.mpv.stop()
             self.mpv = None
-        if self.live_lease:
-            self.live_lease.release()
-            self.live_lease = None
+        session, self.session = self.session, None
+        self.live_lease = None
         if self.epg_consumer:
+            if session is not None and session.lease is not None:
+                session.lease.remove_consumer(self.epg_consumer.feed)
             self.epg_consumer.stop()
             self.epg_consumer = None
 
@@ -861,25 +873,52 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             except queue.Empty:
                 break
 
-        if self.timeshift:
-            # RAM is freed at once; the disk file is deleted in the background
-            # unless the application is closing.
-            self.timeshift.stop_session(wait=wait_cleanup)
-        self.session = None
+        if session is not None:
+            if session.recording is not None:
+                self.background.append(session)
+            else:
+                # RAM is freed at once; the disk file is deleted in the
+                # background unless the application is closing.
+                self._dispose_session(session, wait_cleanup)
         self.stream_base_pts = None
         self.reported_problems.clear()
         self.last_received = -1
         self.reported_cc_errors = 0
 
-        self.status_var.set(tr("Text0004") + (tr("Text0005") if self.recording else ""))
+        self.status_var.set(tr("Text0004") + (tr("Text0005") if self._recording_sessions() else ""))
         self.update_title()
         self.ts_var.set("")
 
-    # Build the timeshift parameters from the settings.
     # Inputs: none.
+    # Returns: list[TimeShiftSession].
+    # Purpose: All sessions with a running recording (played one first).
+    def _recording_sessions(self) -> list[TimeShiftSession]:
+        sessions = ([self.session] if self.session is not None else []) + self.background
+        return [session for session in sessions if session.recording is not None]
+
+    # Inputs: session, wait.
+    # Returns: None.
+    # Purpose: End a session that is neither played nor recording.
+    def _dispose_session(self, session: TimeShiftSession, wait: bool = False) -> None:
+        if session in self.background:
+            self.background.remove(session)
+        if session.exports:
+            # The export still reads the data; the session ends with it.
+            session.release_source()
+            return
+        if self.timeshift is not None:
+            self.timeshift.stop_session(session, wait=wait)
+
+    # Build the timeshift parameters from the settings.
+    # Inputs: limited.
     # Returns: tuple[TimeShiftConfig, str].
     # Purpose: Return the timeshift configuration and a note for the status line.
-    def _timeshift_config(self) -> tuple[TimeShiftConfig, str]:
+    def _timeshift_config(self, limited: bool = False) -> tuple[TimeShiftConfig, str]:
+        directory = Path(self.config.get("timeshift_directory")).expanduser()
+        if limited:
+            # Only a short live buffer in RAM: no timeshift while recording.
+            return TimeShiftConfig(ram_only=True, disk_limit=64 * 1024 ** 2,
+                                   disk_path=directory / f"{APP_NAME}-timeshift.ts"), tr("Text0085")
         ram_bytes = 0
         note = ""
         if self.config.get("timeshift_ram_phase").lower() == "true":
@@ -889,24 +928,25 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if available is not None and ram_bytes > available // 2:
                 ram_bytes = available // 2
                 note = tr("Text0040", size=self.format_gb(ram_bytes))
-        directory = Path(self.config.get("timeshift_directory")).expanduser()
-        disk_bytes = int(float(self.config.get("timeshift_size_gb").replace(",", ".")) * 1024 ** 3)
         config = TimeShiftConfig(
             ram_limit=ram_bytes,
             disk_path=directory / f"{APP_NAME}-timeshift.ts",
-            disk_limit=disk_bytes,
+            disk_limit=self._timeshift_bytes(),
         )
         return config, note
 
-    # Inputs: timeout.
+    # Inputs: none.
+    # Returns: int.
+    # Purpose: Configured timeshift history in bytes.
+    def _timeshift_bytes(self) -> int:
+        return int(float(self.config.get("timeshift_size_gb").replace(",", ".")) * 1024 ** 3)
+
+    # Inputs: session, timeout.
     # Returns: bool.
     # Purpose: Wait until PAT, PMT and the first data of the programme are stored.
-    def _wait_session_ready(self, timeout: float) -> bool:
+    def _wait_session_ready(self, session: TimeShiftSession, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            session = self.session
-            if session is None:
-                return False
             # The player time origin is taken from an indexed keyframe. If
             # playback starts before the first keyframe is indexed, using the
             # fallback PTS 0 makes the live lag look like the stream's full
@@ -914,16 +954,16 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if (session.ready() and session.index is not None
                     and session.index.last_keyframe() is not None):
                 return True
-            receiver = self.live_lease.receiver if self.live_lease else None
+            receiver = session.lease.receiver if session.lease else None
             if receiver is not None and receiver.error is not None:
                 return False
             time.sleep(0.05)
         return False
 
-    # Inputs: none.
+    # Inputs: session.
     # Returns: str.
     # Purpose: Explain why no playable data was received.
-    def _no_data_message(self) -> str:
+    def _no_data_message(self, session: TimeShiftSession) -> str:
         source_mode = self.config.get("source_mode").lower()
         if source_mode == "tvheadend":
             message = tr("Text0030")
@@ -932,12 +972,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         else:
             message = tr("Text0032")
         details = []
-        if self.live_lease is not None:
-            details.append(self.live_lease.receiver.describe())
-            if self.live_lease.receiver.error:
-                details.append(tr("Text0033", error=self.live_lease.receiver.error))
-        session = self.session
-        if session is not None and session.ts_filter is not None:
+        if session.lease is not None:
+            details.append(session.lease.receiver.describe())
+            if session.lease.receiver.error:
+                details.append(tr("Text0033", error=session.lease.receiver.error))
+        if session.ts_filter is not None:
             ts_filter = session.ts_filter
             details.append(tr("Text0034", pat=tr("Text0035" if ts_filter.pat_seen else "Text0036"),
                               pmt=tr("Text0035" if ts_filter.pmt_seen else "Text0036"),
@@ -946,7 +985,35 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 details.append(session.storage.state.error)
         return message + ("\n\n" + "\n".join(details) if details else "")
 
+    # Inputs: channel, index, limited.
+    # Returns: TimeShiftSession, note for the status line.
+    # Purpose: Start a session for a channel and wait until it holds playable data.
+    def _open_session(self, channel: Channel, index: int,
+                      limited: bool = False) -> tuple[TimeShiftSession, str]:
+        if self.timeshift is None:
+            self.timeshift = TimeShiftManager()
+        ts_config, note = self._timeshift_config(limited)
+        lease_holder: list[ReceiverLease] = []
+        session = self.timeshift.start_session(
+            channel.name, ProgramInfo(set(channel.pids), channel.service_id), ts_config,
+            on_pids=lambda pids: lease_holder[0].add_pids(pids) if lease_holder else None,
+        )
+        session.channel_index = index
+        session.timeshift_enabled = not limited
+        try:
+            session.lease = self.tuners.acquire(channel, [session.feed])
+            lease_holder.append(session.lease)
+            if not self._wait_session_ready(session, 15.0):
+                raise RuntimeError(self._no_data_message(session))
+        except Exception:
+            self.timeshift.stop_session(session)
+            raise
+        return session, note
+
     # Start a specific M3U channel by zero-based list index (spec 9.3).
+    # A recording on the current channel continues if another stream can be
+    # opened; otherwise the channel stays. Returning to a channel that is
+    # still recording resumes its session at the live edge.
     # Inputs: index.
     # Returns: None.
     # Purpose: Tune the receiver and start playback of the selected channel.
@@ -959,8 +1026,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             # Same channel: keep the session and its timeshift buffer.
             self._sync_list_selection()
             return
-        self.stop(preserve_player=self.mpv is not None and self.mpv.alive())
         t_switch = time.monotonic()
+        preserve = self.mpv is not None and self.mpv.alive()
+        recording_here = self.session is not None and self.session.recording is not None
+        waiting = next((s for s in self.background if self._session_is(s, index)), None)
 
         try:
             player_kind = self.config.get("player").lower()
@@ -968,72 +1037,96 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if shutil.which(player_path) is None and not Path(player_path).exists():
                 raise RuntimeError(tr("Text0026", player=player_kind, path=player_path))
 
-            if self.timeshift is None:
-                self.timeshift = TimeShiftManager()
-            ts_config, storage_note = self._timeshift_config()
-            lease_holder: list[ReceiverLease] = []
-            self.session = self.timeshift.start_session(
-                channel.name, ProgramInfo(set(channel.pids), channel.service_id), ts_config,
-                on_pids=lambda pids: lease_holder[0].add_pids(pids) if lease_holder else None,
-            )
-            self.epg_consumer = ThreadedConsumer(self.dvb.feed, "MvT-TV-EPG")
-            self.live_lease = self.tuners.acquire(channel, [self.session.feed, self.epg_consumer.feed])
-            lease_holder.append(self.live_lease)
-
-            if not self._wait_session_ready(15.0):
-                raise RuntimeError(self._no_data_message())
-            dprint(f"[Start] Programm-TS bereit nach {time.monotonic() - t_switch:.1f} s", flush=True)
-
-            # The player starts at once, slightly slowed down, and builds a
-            # small reserve behind the live edge while playing.
-            adaptive_cfg: dict[str, float] | None = None
-            if player_kind != "vlc" and self.config.get("adaptive_speed").lower() == "true":
+            if waiting is not None:
+                self.stop(preserve_player=preserve)
+                self.background.remove(waiting)
+                session, storage_note = waiting, ""
+            elif recording_here:
+                # The recording must go on: a further stream is required.
                 try:
-                    adaptive_cfg = {
-                        "target": max(1.0, min(9.0, float(self.config.get("buffer_target_s").replace(",", ".")))),
-                        "min": max(0.5, min(1.0, float(self.config.get("speed_min").replace(",", ".")))),
-                        "max": max(1.0, min(1.5, float(self.config.get("speed_max").replace(",", ".")))),
-                    }
-                    # mpv read-ahead: always clearly above the target reserve.
-                    adaptive_cfg["cap"] = max(10.0, adaptive_cfg["target"] + 6.0)
-                except ValueError:
-                    adaptive_cfg = None
-            self.adaptive_cfg = adaptive_cfg
-            self.player_restarts = 0
-            self._start_player()
-
-            dprint(f"[Start] Player gestartet nach {time.monotonic() - t_switch:.1f} s", flush=True)
-            self.channel_index = index
-            self.config.set("last_channel", str(index + 1))
-            self.channel_var.set(
-                f"{index + 1}: {channel.name}"
-            )
-            self.live_status_text = tr("Text0003") + storage_note
-            self.status_var.set(self.live_status_text)
-            dprint(f"[{APP_NAME}] channel {index + 1}: {channel.name}", flush=True)
-            self.running = True
-            self.view_mode = "live"
-            self.paused = False
-            self.update_title()
-            self.update_ts_info()
-            if mvt_common.DEBUG_CLI:
-                self.root.after(12000, lambda i=index: self._diagnose_service(i))
-            self.apply_aspect_soon()
-            self._sync_list_selection()
-            if self.title_interval() > 0:
-                # EPG data usually arrives a few seconds after tuning.
-                self.root.after(4000, self.update_title)
-            self.watch_after_id = self.root.after(1000, self._playback_watch)
-            if adaptive_cfg:
-                self.buffer_status_after_id = self.root.after(1000, self._update_buffer_status)
-            self.now_next_pending = True
-            self.root.after(1500, self.show_now_next)
-
+                    session, storage_note = self._open_session(
+                        channel, index, limited=self._parallel_limited())
+                except Exception as exc:
+                    messagebox.showwarning(tr("Text0086"), tr("Text0087", error=exc), parent=self.root)
+                    return
+                self.stop(preserve_player=preserve)
+            else:
+                self.stop(preserve_player=preserve)
+                session, storage_note = self._open_session(
+                    channel, index, limited=self._parallel_limited())
+            dprint(f"[Start] Programm-TS bereit nach {time.monotonic() - t_switch:.1f} s", flush=True)
+            self._play_session(session, storage_note, t_switch)
         except Exception as exc:
             self.stop()
             titles = {"tvheadend": "Text0027", "dvbapi": "Text0028"}
             title = tr(titles.get(self.config.get("source_mode").lower(), "Text0029"))
             messagebox.showerror(title, str(exc), parent=self.root)
+
+    # Inputs: none.
+    # Returns: bool.
+    # Purpose: True if a new played channel only gets a short live buffer
+    #          because another channel is being recorded (setting).
+    def _parallel_limited(self) -> bool:
+        return (bool(self._recording_sessions())
+                and self.config.get("rec_parallel_timeshift").lower() != "true")
+
+    # Inputs: session, storage_note, t_switch.
+    # Returns: None.
+    # Purpose: Make a ready session the played one and start the player at live.
+    def _play_session(self, session: TimeShiftSession, storage_note: str, t_switch: float) -> None:
+        index = session.channel_index
+        channel = self.channels[index]
+        player_kind = self.config.get("player").lower()
+        self.session = session
+        self.live_lease = session.lease
+        self.epg_consumer = ThreadedConsumer(self.dvb.feed, "MvT-TV-EPG")
+        if session.lease is not None:
+            session.lease.add_consumer(self.epg_consumer.feed)
+
+        # The player starts at once, slightly slowed down, and builds a
+        # small reserve behind the live edge while playing.
+        adaptive_cfg: dict[str, float] | None = None
+        if player_kind != "vlc" and self.config.get("adaptive_speed").lower() == "true":
+            try:
+                adaptive_cfg = {
+                    "target": max(1.0, min(9.0, float(self.config.get("buffer_target_s").replace(",", ".")))),
+                    "min": max(0.5, min(1.0, float(self.config.get("speed_min").replace(",", ".")))),
+                    "max": max(1.0, min(1.5, float(self.config.get("speed_max").replace(",", ".")))),
+                }
+                # mpv read-ahead: always clearly above the target reserve.
+                adaptive_cfg["cap"] = max(10.0, adaptive_cfg["target"] + 6.0)
+            except ValueError:
+                adaptive_cfg = None
+        self.adaptive_cfg = adaptive_cfg
+        self.player_restarts = 0
+        self._start_player()
+
+        dprint(f"[Start] Player gestartet nach {time.monotonic() - t_switch:.1f} s", flush=True)
+        self.channel_index = index
+        self.config.set("last_channel", str(index + 1))
+        self.channel_var.set(
+            f"{index + 1}: {channel.name}"
+        )
+        self.live_status_text = tr("Text0003") + storage_note
+        self.status_var.set(self.live_status_text)
+        dprint(f"[{APP_NAME}] channel {index + 1}: {channel.name}", flush=True)
+        self.running = True
+        self.view_mode = "live"
+        self.paused = False
+        self.update_title()
+        self.update_ts_info()
+        if mvt_common.DEBUG_CLI:
+            self.root.after(12000, lambda i=index: self._diagnose_service(i))
+        self.apply_aspect_soon()
+        self._sync_list_selection()
+        if self.title_interval() > 0:
+            # EPG data usually arrives a few seconds after tuning.
+            self.root.after(4000, self.update_title)
+        self.watch_after_id = self.root.after(1000, self._playback_watch)
+        if adaptive_cfg:
+            self.buffer_status_after_id = self.root.after(1000, self._update_buffer_status)
+        self.now_next_pending = True
+        self.root.after(1500, self.show_now_next)
 
     # Start the player on the local timeshift stream.
     # Inputs: none.
@@ -1053,7 +1146,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         # newest frame. Falling back to the oldest frame can start far behind
         # live, especially just after tuning.
         start = start or latest or (index.first_keyframe() if index is not None else None) or (0.0, 0)
-        source = self.timeshift.stream_url(start[1])
+        source = self.timeshift.stream_url(self.session, start[1])
         self.stream_base_pts = start[0]
         if self.mpv is not None and self.mpv.alive():
             self.mpv.replace_source(source)
@@ -1198,7 +1291,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if self.mpv is None or self.timeshift is None:
             return False
         try:
-            source = self.timeshift.stream_url(keyframe[1])
+            source = self.timeshift.stream_url(self.session, keyframe[1])
             self.mpv.replace_source(source)
         except (RuntimeError, ValueError) as exc:
             dprint(f"[Seek] Streamwechsel fehlgeschlagen: {exc}", flush=True)
@@ -1317,8 +1410,9 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 self.last_received, self.last_received_at = received, now
             elif now - self.last_received_at > 8.0:
                 messages.append(tr("Text0051"))
-        if self.recording is not None and self.recording.error:
-            messages.append(self.recording.error)
+        for other in self.background:
+            if other.storage is not None and other.storage.state.error:
+                messages.append(tr("Text0048", error=other.storage.state.error))
         for message in messages:
             if message not in self.reported_problems:
                 self.reported_problems.add(message)
@@ -1331,6 +1425,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Stop playback in response to the configured keyboard shortcut.
     def stop_key(self) -> None:
+        session = self.session
+        if self.running and session is not None and session.recording is not None:
+            # Spec: end the recording after confirmation, continue at live.
+            if self._ask_recording_stop(session):
+                self.go_live()
+            return
         if self.running and (self.paused or self._behind_live()):
             self.go_live()
             return
@@ -1355,12 +1455,22 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.status_var.set(self.live_status_text)
         self.update_ts_info()
 
+    # Inputs: none.
+    # Returns: bool.
+    # Purpose: False (with a note) if the played channel has no timeshift
+    #          because another channel is being recorded (setting).
+    def _timeshift_allowed(self) -> bool:
+        if self.session is not None and not self.session.timeshift_enabled:
+            self.status_var.set(tr("Text0094"))
+            return False
+        return True
+
     # Pause keeps receiving; playing on continues behind the live edge.
     # Inputs: none.
     # Returns: None.
     # Purpose: Pause or resume the current channel.
     def pause(self) -> None:
-        if not self.mpv or not self.running:
+        if not self.mpv or not self.running or not self._timeshift_allowed():
             return
         self.paused = self.mpv.toggle_pause()
         if self.paused:
@@ -1376,25 +1486,29 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 self.status_var.set(self.live_status_text)
         self.update_ts_info()
 
+    # REC (spec): record the played channel; the timeshift history held at
+    # that moment is prepended. Pressed again, it asks how long the
+    # recording continues.
     # Inputs: none.
     # Returns: None.
-    # Purpose: Start or stop recording the current channel.
+    # Purpose: Start a recording or set the remaining recording time.
     def toggle_recording(self) -> None:
-        if self.recording:
-            self._ask_recording_stop()
-            return
-        if not self.running or not self.channels:
+        session = self.session
+        if not self.running or session is None or not self.channels:
             self.status_var.set(tr("Text0060"))
             return
-        self._start_recording(self.channels[self.channel_index])
+        if session.recording is not None:
+            self._ask_recording_duration(session)
+            return
+        if not session.timeshift_enabled:
+            self.status_var.set(tr("Text0088"))
+            return
+        self._begin_recording(session)
 
     # Inputs: none.
     # Returns: None.
     # Purpose: Open the channel list to choose another channel for recording.
     def choose_recording_channel(self) -> None:
-        if self.recording:
-            self.status_var.set(tr("Text0061"))
-            return
         if not self.channels:
             return
         self.close_channel_list()
@@ -1404,82 +1518,201 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
 
     # Inputs: channel.
     # Returns: None.
-    # Purpose: Record a channel independently of the timeshift.
+    # Purpose: Record a channel chosen in the list; another channel is
+    #          recorded in a background session that is not played.
     def _start_recording(self, channel: Channel) -> None:
-        directory = Path(self.config.get("recording_directory")).expanduser()
-        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", channel.name).strip("_") or tr("Text0063")
-        filename = directory / f"{datetime.now():%Y%m%d_%H%M%S}_{safe_name}.ts"
-        recorder: Recorder | None = None
+        index = self.channels.index(channel)
+        if self.running and self.session is not None and index == self.channel_index:
+            if self.session.recording is None:
+                self.toggle_recording()
+            else:
+                self.status_var.set(tr("Text0061"))
+            return
+        if any(self._session_is(session, index) for session in self.background):
+            self.status_var.set(tr("Text0061"))
+            return
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            recorder = Recorder(channel, filename)
-            recorder.lease = self.tuners.acquire(channel, [recorder.feed])
-        except (OSError, RuntimeError, ValueError) as exc:
-            if recorder is not None:
-                recorder.stop()
-                try:
-                    filename.unlink()
-                except OSError:
-                    pass
+            session, _note = self._open_session(channel, index)
+        except Exception as exc:
             messagebox.showerror(tr("Text0064"), str(exc), parent=self.root)
             return
-        self.recording = recorder
-        self.reported_problems.clear()
-        self.status_var.set(tr("Text0065", channel=channel.name, file=filename.name))
+        self.background.append(session)
+        self._begin_recording(session)
+
+    # Inputs: session, index.
+    # Returns: bool.
+    # Purpose: True if the session belongs to the channel at this list index.
+    def _session_is(self, session: TimeShiftSession, index: int) -> bool:
+        return (session.channel_index == index and 0 <= index < len(self.channels)
+                and session.channel_id == self.channels[index].name)
 
     # Inputs: none.
-    # Returns: None.
-    # Purpose: Ask whether the recording ends now or after a chosen time.
-    def _ask_recording_stop(self) -> None:
-        recorder = self.recording
-        if recorder is None:
-            return
-        dialog = RecordingStopDialog(self.root, recorder.channel.name, self.recording_stop_at)
-        self.root.wait_window(dialog)
-        if self.recording is not recorder or dialog.result is None:
-            return
-        if dialog.result == "clear":
-            self._cancel_recording_timer()
-            self.status_var.set(tr("Text0066"))
-        elif dialog.result <= 0:
-            self._stop_recording()
+    # Returns: int | None.
+    # Purpose: Largest recording in bytes (None = unlimited).
+    def _recording_bytes(self) -> int | None:
+        try:
+            limit = float(self.config.get("recording_max_gb").replace(",", "."))
+        except ValueError:
+            return None
+        return int(limit * 1024 ** 3) if limit > 0 else None
+
+    # Inputs: session.
+    # Returns: list[dict].
+    # Purpose: Known EPG events of the session's programme.
+    def _epg_events(self, session: TimeShiftSession) -> list[dict]:
+        if session is self.session:
+            service_id = self.find_service_id()
+        elif self._session_is(session, session.channel_index):
+            service_id = self.channels[session.channel_index].service_id
         else:
-            self._cancel_recording_timer()
-            self.recording_stop_at = datetime.now() + timedelta(minutes=dialog.result)
-            self.recording_stop_after_id = self.root.after(
-                int(dialog.result * 60_000), self._stop_recording)
-            self.status_var.set(tr("Text0067", time=f"{self.recording_stop_at:%H:%M}"))
+            service_id = None
+        if service_id is None:
+            return []
+        return list(self.dvb.events.get(service_id, []))
 
-    # Inputs: none.
+    # Inputs: session.
+    # Returns: None.
+    # Purpose: Keep the session's history from now on as a recording.
+    def _begin_recording(self, session: TimeShiftSession) -> None:
+        assert session.storage is not None
+        start = session.storage.snapshot().valid_start
+        # Beyond the maximum size the oldest recorded part is dropped.
+        session.storage.set_retention(self._recording_bytes())
+        name = session.channel_id
+        session.recording = RecordingState(name, start, datetime.now(), self._epg_events(session))
+        dprint(f"[Aufnahme] Start {name} ab Byte {start}", flush=True)
+        self.reported_problems.clear()
+        self.status_var.set(tr("Text0065", channel=name))
+        self.update_ts_info()
+
+    # Inputs: session.
+    # Returns: None.
+    # Purpose: Ask how long the recording continues (measured in real time).
+    def _ask_recording_duration(self, session: TimeShiftSession) -> None:
+        recording = session.recording
+        if recording is None:
+            return
+        dialog = RecordingDurationDialog(self.root, recording.channel_name, recording.stop_at)
+        self.root.wait_window(dialog)
+        if session.recording is not recording or dialog.result is None:
+            return
+        self._cancel_recording_timer(recording)
+        if dialog.result == "clear":
+            self.status_var.set(tr("Text0066"))
+            return
+        recording.stop_at = datetime.now() + timedelta(minutes=dialog.result)
+        recording.stop_after_id = self.root.after(
+            int(dialog.result * 60_000), lambda: self._finish_recording(session))
+        self.status_var.set(tr("Text0067", time=f"{recording.stop_at:%H:%M}"))
+
+    # Inputs: recording.
     # Returns: None.
     # Purpose: Remove a scheduled end of the recording.
-    def _cancel_recording_timer(self) -> None:
-        if self.recording_stop_after_id is not None:
+    def _cancel_recording_timer(self, recording: RecordingState) -> None:
+        if recording.stop_after_id is not None:
             try:
-                self.root.after_cancel(self.recording_stop_after_id)
+                self.root.after_cancel(recording.stop_after_id)
             except tk.TclError:
                 pass
-        self.recording_stop_after_id = None
-        self.recording_stop_at = None
+        recording.stop_after_id = None
+        recording.stop_at = None
 
-    # Inputs: none.
+    # Inputs: session.
+    # Returns: bool.
+    # Purpose: STOP during a recording: ask and end it; True if it was ended.
+    def _ask_recording_stop(self, session: TimeShiftSession) -> bool:
+        recording = session.recording
+        if recording is None:
+            return False
+        if not messagebox.askyesno(tr("Text0073"), tr("Text0074", channel=recording.channel_name),
+                                   parent=self.root):
+            return False
+        if session.recording is recording:
+            self._finish_recording(session)
+        return True
+
+    # End a recording and export everything recorded up to the live edge
+    # into one MP4 file. The played session goes on as a normal timeshift;
+    # a background session ends once the export has read its data.
+    # Inputs: session.
     # Returns: None.
-    # Purpose: Finish the running recording.
-    def _stop_recording(self) -> None:
-        self._cancel_recording_timer()
-        if self.recording is None:
+    # Purpose: Finish a recording and start its export.
+    def _finish_recording(self, session: TimeShiftSession) -> None:
+        recording = session.recording
+        if recording is None or session.storage is None:
             return
-        self.recording.stop()
-        self.recording = None
-        self.status_var.set(tr("Text0068"))
+        self._cancel_recording_timer(recording)
+        session.recording = None
+        storage = session.storage
+        state = storage.snapshot()
+        start, wall = export_start(session.index, max(recording.start_position, state.valid_start))
+        storage.set_pin(start)
+        storage.set_retention(self._timeshift_bytes())
+        events = recording.events + (self._epg_events(session) if session is self.session else [])
+        when = wall or recording.started_at
+        title = title_at(events, when) or title_at(events, recording.started_at)
+        directory = Path(self.config.get("recording_directory")).expanduser()
+        job = ExportJob(storage, start, state.write_position,
+                        recording_filename(directory, when, recording.channel_name, title),
+                        self.config.get("ffmpeg_path") or "ffmpeg")
+        session.exports += 1
+        if session is not self.session:
+            self._dispose_session(session)
+        thread = threading.Thread(target=self._run_export, args=(job, session),
+                                  name="MvT-TV-Export", daemon=True)
+        self.exports.append((thread, job))
+        thread.start()
+        dprint(f"[Aufnahme] Ende {recording.channel_name}: Bytes {start}..{state.write_position}"
+               f" -> {job.filename}", flush=True)
+        self.status_var.set(tr("Text0091", file=job.filename.name))
+        if self.export_poll_id is None:
+            self.export_poll_id = self.root.after(500, self._poll_exports)
+        self.update_ts_info()
+
+    # Inputs: job, session.
+    # Returns: None.
+    # Purpose: Worker thread: write the file and report the result.
+    def _run_export(self, job: ExportJob, session: TimeShiftSession) -> None:
+        try:
+            path, error = export_recording(job), None
+        except Exception as exc:
+            path, error = None, exc
+        self.export_results.put((session, job, path, error))
 
     # Inputs: none.
     # Returns: None.
-    # Purpose: Pause or resume the current recording.
-    def toggle_recording_pause(self) -> None:
-        if self.recording:
-            paused = self.recording.toggle_pause()
-            self.status_var.set(tr("Text0069" if paused else "Text0070"))
+    # Purpose: Handle finished exports in the Tk thread.
+    def _poll_exports(self) -> None:
+        self.export_poll_id = None
+        while True:
+            try:
+                session, job, path, error = self.export_results.get_nowait()
+            except queue.Empty:
+                break
+            self._export_done(session, job, path, error)
+        if self.exports:
+            self.export_poll_id = self.root.after(500, self._poll_exports)
+
+    # Inputs: session, job, path, error.
+    # Returns: None.
+    # Purpose: Release the exported range and tell the user the result.
+    def _export_done(self, session: TimeShiftSession, job: ExportJob,
+                     path: Path | None, error: Exception | None) -> None:
+        self.exports = [(thread, other) for thread, other in self.exports if other is not job]
+        session.exports = max(0, session.exports - 1)
+        if session.exports == 0:
+            if session.storage is not None:
+                session.storage.set_pin(None)
+            if (session is not self.session and session not in self.background
+                    and self.timeshift is not None):
+                self.timeshift.stop_session(session)
+        if error is not None:
+            dprint(f"[Aufnahme] Export fehlgeschlagen: {error}", flush=True)
+            messagebox.showerror(tr("Text0064"), tr("Text0093", file=job.filename.name, error=error),
+                                 parent=self.root)
+        elif path is not None:
+            dprint(f"[Aufnahme] gespeichert: {path}", flush=True)
+            self.status_var.set(tr("Text0092", file=path.name))
 
     # Tune the next channel, wrapping from the end to the beginning.
     # Inputs: none.
@@ -1507,7 +1740,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Move playback forward or backward by the requested number of seconds.
     def seek(self, seconds: int) -> None:
-        if not self.mpv or not self.running:
+        if not self.mpv or not self.running or not self._timeshift_allowed():
             return
         position = self._playback_position()
         if position is None:
@@ -1756,9 +1989,15 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             SessionState.DISK_ACTIVE: tr("Text0054"),
             SessionState.ERROR: tr("Text0055"),
         }.get(session.state, "")
+        marks = ""
+        if session.recording is not None:
+            marks += " · ● REC"
+        others = [other for other in self.background if other.recording is not None]
+        if others:
+            marks += f" · ● +{len(others)}"
         self.ts_var.set(
             f"TS: {self.format_hms(available)} - {self.format_hms(self.timeshift_distance())}"
-            f" - {self.format_gb(session.storage.used_bytes())} GB {phase}".rstrip()
+            f" - {self.format_gb(session.storage.used_bytes())} GB {phase}".rstrip() + marks
         )
 
     # Inputs: none.
@@ -1814,6 +2053,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Stop playback and close the application cleanly.
     def on_close(self) -> None:
+        recordings = self._recording_sessions()
+        if recordings and not messagebox.askokcancel(APP_NAME, tr("Text0096"), parent=self.root):
+            return
+        # Running recordings are ended and saved before the timeshift goes.
+        for session in recordings:
+            self._finish_recording(session)
         self.close_now_next()
         self.remember_window_position(
             self.root.geometry() if self.window_mode == 1 else self.normal_geometry)
@@ -1821,9 +2066,15 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if self.mpv:
             self.config.set("volume", str(self.mpv.volume))
         self.config.save()
-        # Program end: delete the whole timeshift and finish the recording.
+        # Program end: wait for the exports, then delete the whole timeshift.
         self.stop(wait_cleanup=True)
-        self._stop_recording()
+        if self.exports:
+            self.status_var.set(tr("Text0097"))
+            for thread, _job in list(self.exports):
+                while thread.is_alive():
+                    self.root.update()
+                    thread.join(0.1)
+            self._poll_exports()
         self.tuners.shutdown()
         if self.timeshift is not None:
             self.timeshift.shutdown()
