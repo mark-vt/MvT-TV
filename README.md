@@ -12,7 +12,8 @@ TV-Player for TVHeadend, Kathrein EXIP 418 (SAT>IP) or a local DVB-S/S2 adapter 
 - The file is a ring of *Timeshift-Ringpuffer auf Datenträger (GB)*: when it is full, writing restarts at its beginning and the oldest history is overwritten.
 - A local HTTP server streams the selected buffer position directly from the application-managed RAM/disk ring buffer to the player. Seeking and channel changes are handled by the application; the player process can stay running while its input stream is replaced.
 - Every jump (seek, back to live) lands on an indexed I-frame: the time index records the PTS and buffer position of each video random access point.
-- A channel change starts a new session; closing the program deletes the whole timeshift.
+- A channel change starts a new session; closing the program deletes the whole timeshift. Re-selecting the current channel, Play, Pause and all jumps keep the session and its buffer.
+- Keys: *Play* continues a paused playback at the paused point, jumps to live while behind live and does nothing at the live edge; *Stop* returns to live while behind live (or paused) and stops reception (deleting the buffer) at the live edge; *Pause* toggles pause; every jump continues playback at once.
 - RAM pages may be swapped out. If the first gigabytes must never reach the SSD, disable swap or configure it accordingly; the program does not change the swap settings.
 
 ## Recording

@@ -332,7 +332,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.adaptive_cfg: dict[str, float] | None = None
         self.pause_started = 0.0
         self.stream_base_pts: float | None = None
-        self.vlc_position_origin: float | None = None
         self.player_restarts = 0
         self.watch_after_id: str | None = None
         self.no_data_after_id: str | None = None
@@ -790,11 +789,19 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def volume_step(self) -> int:
         return max(1, min(100, int(self.config.get("volume_step"))))
 
-    # Start the selected channel and create the local timeshift pipeline.
+    # PLAY (spec): no function at the live edge, continue a paused playback
+    # at the paused point, jump to live from timeshift, otherwise start the
+    # selected channel. A running session (and its timeshift) is never restarted.
     # Inputs: none.
     # Returns: None.
     # Purpose: Start the relevant player, server, timer, or application action.
     def start(self) -> None:
+        if self.running and self.mpv is not None:
+            if self.paused:
+                self.pause()
+            elif self._behind_live():
+                self.go_live()
+            return
         if not self.channels:
             self.load_playlist()
         if not self.channels:
@@ -860,7 +867,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.timeshift.stop_session(wait=wait_cleanup)
         self.session = None
         self.stream_base_pts = None
-        self.vlc_position_origin = None
         self.reported_problems.clear()
         self.last_received = -1
         self.reported_cc_errors = 0
@@ -949,6 +955,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return
 
         channel = self.channels[index]
+        if self.running and index == self.channel_index and self.session is not None:
+            # Same channel: keep the session and its timeshift buffer.
+            self._sync_list_selection()
+            return
         self.stop(preserve_player=self.mpv is not None and self.mpv.alive())
         t_switch = time.monotonic()
 
@@ -1045,7 +1055,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         start = start or latest or (index.first_keyframe() if index is not None else None) or (0.0, 0)
         source = self.timeshift.stream_url(start[1])
         self.stream_base_pts = start[0]
-        self.vlc_position_origin = None
         if self.mpv is not None and self.mpv.alive():
             self.mpv.replace_source(source)
             self.mpv.resume()
@@ -1113,17 +1122,22 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if player is None:
             return None
         position = player.get_position()
+        base = self.stream_base_pts
         if position is None:
-            return None
-        if isinstance(player, MpvDisplay):
-            pts_offset = player.get_pts_offset()
-            if pts_offset is not None:
-                return pts_offset + position
+            # The (re)opened stream has not started yet: it starts at the
+            # selected keyframe.
+            return base
         if isinstance(player, VlcDisplay):
-            if self.vlc_position_origin is None:
-                self.vlc_position_origin = position
-            return None if self.stream_base_pts is None else self.stream_base_pts + position - self.vlc_position_origin
-        return None if self.stream_base_pts is None else self.stream_base_pts + position
+            # VLC counts seconds from the start of the current input.
+            return None if base is None else base + position
+        # mpv reports the stream PTS; align its 33 bit wrap to the index time line.
+        reference = self._live_position()
+        if reference is None:
+            reference = base
+        if reference is not None:
+            wrap_seconds = PTS_WRAP / PTS_HZ
+            position += round((reference - position) / wrap_seconds) * wrap_seconds
+        return position
 
     # Inputs: none.
     # Returns: float | None.
@@ -1191,7 +1205,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.status_var.set(str(exc))
             return False
         self.stream_base_pts = keyframe[0]
-        self.vlc_position_origin = None
         self.last_seek = time.monotonic()
         return True
 
@@ -1212,6 +1225,15 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if lag is None:
             return tr("Text0042")
         return tr("Text0043", seconds=f"{lag:.0f}")
+
+    # Inputs: none.
+    # Returns: bool.
+    # Purpose: True while playback runs (or would run) clearly behind the live edge.
+    def _behind_live(self) -> bool:
+        if self.view_mode == "timeshift":
+            return True
+        lag = self._lag()
+        return lag is not None and lag > self._live_threshold()
 
     # Spec 14: a player that ended unexpectedly is restarted at the live edge.
     # Inputs: none.
@@ -1309,7 +1331,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Stop playback in response to the configured keyboard shortcut.
     def stop_key(self) -> None:
-        if self.running and (self.view_mode == "timeshift" or self.paused):
+        if self.running and (self.paused or self._behind_live()):
             self.go_live()
             return
         self.stop()
@@ -1321,13 +1343,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if not self.mpv or not self.running:
             return
         live, position = self._live_position(), self._playback_position()
+        if self.paused:
+            self.mpv.resume()
+            self.paused = False
         if live is not None and position is not None and live - position > self._live_margin() + 1.0:
             target = self._keyframe_target(live - self._live_margin(), position)
             if target is not None:
                 self._set_stream_position(target)
-        if self.paused:
-            self.mpv.resume()
-            self.paused = False
         self.view_mode = "live"
         self.mpv.set_live(True)
         self.status_var.set(self.live_status_text)
@@ -1503,15 +1525,20 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if at_start:
             target = oldest if oldest is not None else 0.0
         keyframe = self._keyframe_target(target, position if seconds > 0 else None)
-        if keyframe is None or not self._set_stream_position(keyframe):
+        if keyframe is None:
+            return
+        if self.paused:
+            # Spec: after a jump playback always continues at once. Resume
+            # before the source change so the new input starts unpaused.
+            self.mpv.resume()
+            self.paused = False
+        if not self._set_stream_position(keyframe):
             return
         lag = None if live is None else max(0.0, live - keyframe[0])
         if lag is not None and lag > self._live_threshold():
             self.view_mode = "timeshift"
             self.mpv.set_live(False)
-        if self.paused:
-            self.status_var.set(tr("Text0006") + (tr("Text0044") if at_start else ""))
-        elif lag is not None:
+        if lag is not None:
             self.status_var.set(tr("Text0043", seconds=f"{lag:.0f}")
                                 + (tr("Text0044") if at_start else ""))
         self.update_ts_info()

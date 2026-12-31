@@ -50,6 +50,8 @@ class VlcDisplay:
         self.event_callback: Callable[[str, dict], None] | None = None
         self.is_paused = False
         self.position: float | None = None
+        # Incremented on every input change; discards answers about the old input.
+        self.generation = 0
         self.poll_thread: threading.Thread | None = None
         self.stop_event = threading.Event()
         # Interface compatibility with MpvDisplay (no speed control in VLC).
@@ -101,11 +103,13 @@ class VlcDisplay:
         if not self.alive() or self.sock is None:
             raise RuntimeError(tr("Text0136", status="VLC ist nicht aktiv"))
         was_paused = self.is_paused
-        self.position = None
         with self.lock:
             sock = self.sock
             if sock is None:
                 raise RuntimeError(tr("Text0136", status="VLC-Verbindung fehlt"))
+            # A get_time answer polled before this point belongs to the old input.
+            self.generation += 1
+            self.position = None
             try:
                 sock.sendall(f"stop\nclear\nadd {source}\nplay\n".encode())
             except OSError as exc:
@@ -121,9 +125,11 @@ class VlcDisplay:
         while not self.stop_event.wait(0.5):
             if not self.alive():
                 return
+            generation = self.generation
             answer = self._query("get_time")
-            if answer is not None:
-                self.position = float(answer)
+            with self.lock:
+                if answer is not None and generation == self.generation:
+                    self.position = float(answer)
 
     # Inputs: command.
     # Returns: int | None.
@@ -269,12 +275,6 @@ class VlcDisplay:
     # Returns: float | None.
     # Purpose: VLC does not report its read-ahead; unknown.
     def get_cache_end(self) -> float | None:
-        return None
-
-    # Inputs: none.
-    # Returns: float | None.
-    # Purpose: VLC does not report its PTS base; unknown (no keyframe alignment).
-    def get_pts_offset(self) -> float | None:
         return None
 
     # Inputs: volume.

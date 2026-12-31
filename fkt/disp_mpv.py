@@ -32,6 +32,8 @@ _OBSERVED = (
 )
 # mpv events that are forwarded to the application callback.
 _FORWARDED_EVENTS = ("file-loaded", "playback-restart", "seek", "end-file")
+# Properties that describe the loaded file (not the player state such as pause).
+_FILE_PROPERTIES = tuple(name for name in _OBSERVED if name != "pause")
 
 
 class MpvDisplay:
@@ -67,6 +69,9 @@ class MpvDisplay:
         self.speed_thread: threading.Thread | None = None
         self.stop_event = threading.Event()
         self.ctl_reset = threading.Event()
+        # True between "loadfile replace" and the "start-file" event of the
+        # new input; property values arriving meanwhile belong to the old one.
+        self.loading = False
 
     # ----- process and IPC --------------------------------------------------
     # Inputs: window_id, source, probe_s, adaptive.
@@ -81,6 +86,7 @@ class MpvDisplay:
         self.live = True
         self.current_speed = adaptive["min"] if adaptive else 1.0
         self.buffer_ahead = None
+        self.loading = False
         try:
             self.ipc_path.unlink()
         except FileNotFoundError:
@@ -104,6 +110,9 @@ class MpvDisplay:
             "--input-ipc-server=" + str(self.ipc_path),
             f"--wid={window_id}",
             "--cache=yes",
+            # time-pos reports the stream PTS, so the position does not depend
+            # on the start point of the current (re)opened stream.
+            "--rebase-start-time=no",
             f"--demuxer-readahead-secs={readahead:.0f}",
             f"--speed={self.current_speed:.2f}",
             # DVB data streams would otherwise make probing run for the full
@@ -129,10 +138,13 @@ class MpvDisplay:
         if not self.alive() or self.sock is None:
             raise RuntimeError(tr("Text0134", status="mpv ist nicht aktiv"))
         was_paused = self.paused
-        self.props.clear()
+        self.loading = True
+        for name in _FILE_PROPERTIES:
+            self.props.pop(name, None)
         self.buffer_ahead = None
         reply = self._send(["loadfile", source, "replace"], wait=True, timeout=2.0)
         if not isinstance(reply, dict) or reply.get("error") != "success":
+            self.loading = False
             raise RuntimeError(f"mpv konnte den Stream nicht wechseln: {reply}")
         if was_paused:
             self.command("set_property", "pause", True)
@@ -200,9 +212,15 @@ class MpvDisplay:
                 slot[0].set()
             return
         event = message.get("event")
-        if event == "property-change":
+        if event == "start-file":
+            self.loading = False
+            for name in _FILE_PROPERTIES:
+                self.props.pop(name, None)
+        elif event == "property-change":
             name = message.get("name")
             if isinstance(name, str):
+                if self.loading and name in _FILE_PROPERTIES:
+                    return
                 self.props[name] = message.get("data")
                 if self.event_callback is not None and name in ("pause", "eof-reached"):
                     self._notify("property-change", message)
@@ -359,7 +377,7 @@ class MpvDisplay:
 
     # Inputs: none.
     # Returns: float | None.
-    # Purpose: Return the current playback position in seconds.
+    # Purpose: Return the stream PTS (seconds) at the current playback position.
     def get_position(self) -> float | None:
         value = self.props.get("time-pos")
         return float(value) if isinstance(value, (int, float)) else None
@@ -376,13 +394,6 @@ class MpvDisplay:
     # Purpose: Return the timestamp of the newest data read by the demuxer.
     def get_cache_end(self) -> float | None:
         value = self.props.get("demuxer-cache-time")
-        return float(value) if isinstance(value, (int, float)) else None
-
-    # Inputs: none.
-    # Returns: float | None.
-    # Purpose: Stream PTS (seconds) of player time 0: PTS = position + this value.
-    def get_pts_offset(self) -> float | None:
-        value = self.props.get("demuxer-start-time")
         return float(value) if isinstance(value, (int, float)) else None
 
     # Inputs: volume.

@@ -99,9 +99,13 @@ class TSIndex:
         self.last_keyframe_pts = pts
         seconds = (pts + self.pts_wrap_offset) / PTS_HZ
         with self.lock:
-            # A PTS jump backwards (splice) starts a new time line; older
-            # keyframes cannot be ordered against it any more.
             if self.keyframe_pts and seconds <= self.keyframe_pts[-1]:
+                # A clear PTS jump backwards (splice) starts a new time line;
+                # older keyframes cannot be ordered against it any more. A
+                # slightly older PTS (e.g. a flagged B-frame) is only skipped so
+                # that the seekable history is kept.
+                if self.keyframe_pts[-1] - seconds <= 10.0:
+                    return
                 self.keyframe_pts.clear()
                 self.keyframe_positions.clear()
             self.keyframe_pts.append(seconds)

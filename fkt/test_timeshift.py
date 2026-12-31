@@ -234,6 +234,15 @@ class TSFilterTest(unittest.TestCase):
         index.prune(3 * PKT)
         self.assertEqual(index.keyframe_pts, [second])
 
+    def test_index_keeps_keyframe_history_on_small_pts_step_back(self) -> None:
+        index = tsf.TSIndex()
+        for position, seconds in enumerate((100.0, 101.0, 100.5, 102.0)):
+            index.add_keyframe(position * PKT, int(seconds * 90_000))
+        self.assertEqual(index.keyframe_pts, [100.0, 101.0, 102.0])
+        # A clear jump backwards (splice) starts a new time line.
+        index.add_keyframe(4 * PKT, 50 * 90_000)
+        self.assertEqual(index.keyframe_pts, [50.0])
+
 
 class LocalStreamServerTest(unittest.TestCase):
     def test_stream_reads_at_offset_and_waits_for_new_data(self) -> None:
