@@ -1198,5 +1198,181 @@
   ],
   "Text0516": ["Zurück zu Live", "Back to live", "Volver al directo", "Retour au direct"],
   "Text0517": ["Seitenverhältnis", "Aspect ratio", "Relación de aspecto", "Format d'image"],
-  "Text0518": ["Senderliste", "Channel list", "Lista de canales", "Liste des chaînes"]
+  "Text0518": ["Senderliste", "Channel list", "Lista de canales", "Liste des chaînes"],
+  "Text0519": [
+    "Aufnahmen programmieren",
+    "Schedule recordings",
+    "Programar grabaciones",
+    "Programmer des enregistrements"
+  ],
+
+  "#Aufnahmeplanung": [],
+  "Text0600": [
+    "Aufnahmen programmieren",
+    "Schedule recordings",
+    "Programar grabaciones",
+    "Programmer des enregistrements"
+  ],
+  "Text0601": [
+    "Pre-Rec (min)",
+    "Pre-rec (min)",
+    "Pre-grabación (min)",
+    "Pré-enregistrement (min)"
+  ],
+  "Text0602": [
+    "Post-Rec (min)",
+    "Post-rec (min)",
+    "Post-grabación (min)",
+    "Post-enregistrement (min)"
+  ],
+  "Text0603": [
+    "Jede Aufnahme beginnt um Pre-Rec früher und endet um Post-Rec später als angegeben (0…120 min).",
+    "Every recording starts pre-rec earlier and ends post-rec later than entered (0…120 min).",
+    "Cada grabación empieza pre-grabación antes y termina post-grabación después de lo indicado (0…120 min).",
+    "Chaque enregistrement commence plus tôt (pré) et finit plus tard (post) que l'heure saisie (0…120 min)."
+  ],
+  "Text0604": [
+    "Datum",
+    "Date",
+    "Fecha",
+    "Date"
+  ],
+  "Text0605": [
+    "Tag",
+    "Day",
+    "Día",
+    "Jour"
+  ],
+  "Text0606": [
+    "Beginn",
+    "Start",
+    "Inicio",
+    "Début"
+  ],
+  "Text0607": [
+    "Ende",
+    "End",
+    "Fin",
+    "Fin"
+  ],
+  "Text0608": [
+    "Länge",
+    "Length",
+    "Duración",
+    "Durée"
+  ],
+  "Text0609": [
+    "Sender",
+    "Channel",
+    "Canal",
+    "Chaîne"
+  ],
+  "Text0610": [
+    "Titel",
+    "Title",
+    "Título",
+    "Titre"
+  ],
+  "Text0611": [
+    "jede Woche",
+    "every week",
+    "cada semana",
+    "chaque semaine"
+  ],
+  "Text0612": [
+    "Pre-Rec und Post-Rec müssen ganze Minuten von {low} bis {high} sein.",
+    "Pre-rec and post-rec must be whole minutes from {low} to {high}.",
+    "Pre- y post-grabación deben ser minutos enteros de {low} a {high}.",
+    "Pré- et post-enregistrement doivent être des minutes entières de {low} à {high}."
+  ],
+  "Text0613": [
+    "Mo,Di,Mi,Do,Fr,Sa,So",
+    "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+    "lun,mar,mié,jue,vie,sáb,dom",
+    "lun,mar,mer,jeu,ven,sam,dim"
+  ],
+  "Text0614": [
+    "Datum fehlt oder ist ungültig (TT.MM.JJJJ)",
+    "Date missing or invalid (DD.MM.YYYY)",
+    "Fecha ausente o no válida (DD.MM.AAAA)",
+    "Date manquante ou invalide (JJ.MM.AAAA)"
+  ],
+  "Text0615": [
+    "Beginn oder Ende fehlt oder ist ungültig (HH:MM)",
+    "Start or end missing or invalid (HH:MM)",
+    "Inicio o fin ausente o no válido (HH:MM)",
+    "Début ou fin manquant ou invalide (HH:MM)"
+  ],
+  "Text0616": [
+    "Bitte einen Sender wählen",
+    "Please choose a channel",
+    "Elija un canal",
+    "Veuillez choisir une chaîne"
+  ],
+  "Text0617": [
+    "Eintrag {row}: {problem}",
+    "Entry {row}: {problem}",
+    "Entrada {row}: {problem}",
+    "Entrée {row} : {problem}"
+  ],
+  "Text0618": [
+    "Geplante Aufnahme „{title}“ wartet auf einen freien Stream",
+    "Scheduled recording “{title}” waits for a free stream",
+    "La grabación programada «{title}» espera un stream libre",
+    "L'enregistrement programmé « {title} » attend un flux libre"
+  ],
+  "Text0619": [
+    "{count} Aufnahme(n) programmiert",
+    "{count} recording(s) scheduled",
+    "{count} grabación(es) programada(s)",
+    "{count} enregistrement(s) programmé(s)"
+  ],
+  "Text0620": [
+    "Geplante Aufnahme: Sender „{channel}“ nicht in der Senderliste",
+    "Scheduled recording: channel “{channel}” not in the channel list",
+    "Grabación programada: el canal «{channel}» no está en la lista",
+    "Enregistrement programmé : chaîne « {channel} » absente de la liste"
+  ],
+  "Text0621": [
+    "Datum wählen",
+    "Choose date",
+    "Elegir fecha",
+    "Choisir la date"
+  ],
+  "Text0622": [
+    "Heute",
+    "Today",
+    "Hoy",
+    "Aujourd'hui"
+  ],
+  "Text0623": [
+    "Uhrzeit wählen",
+    "Choose time",
+    "Elegir hora",
+    "Choisir l'heure"
+  ],
+  "Text0624": [
+    "Stunde",
+    "Hour",
+    "Hora",
+    "Heure"
+  ],
+  "Text0625": [
+    "Minute",
+    "Minute",
+    "Minuto",
+    "Minute"
+  ],
+  "Text0626": [
+    "Übernehmen",
+    "Apply",
+    "Aplicar",
+    "Appliquer"
+  ],
+  "Text0627": [
+    "Januar,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember",
+    "January,February,March,April,May,June,July,August,September,October,November,December",
+    "enero,febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre,diciembre",
+    "janvier,février,mars,avril,mai,juin,juillet,août,septembre,octobre,novembre,décembre"
+  ]
 }

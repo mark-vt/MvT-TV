@@ -34,6 +34,7 @@ FALLOC_FL_PUNCH_HOLE = 0x02
 PUNCH_STEP = 32 * 1024 ** 2
 PAGE_SIZE = 4096
 
+# Bind fallocate() from libc via ctypes; without it hole punching is unavailable.
 try:
     _libc = ctypes.CDLL(None, use_errno=True)
     _fallocate = _libc.fallocate
@@ -49,6 +50,7 @@ except (OSError, AttributeError):
 def punch_hole(fd: int, offset: int, length: int) -> None:
     if _fallocate is None:
         raise OSError(errno.EOPNOTSUPP, "fallocate")
+    # Punch a hole while keeping the file size so stream positions stay valid.
     if _fallocate(fd, FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, offset, length) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
@@ -59,6 +61,7 @@ def punch_hole(fd: int, offset: int, length: int) -> None:
 # Purpose: Return MemAvailable from /proc/meminfo in bytes.
 def mem_available_bytes() -> int | None:
     try:
+        # Scan /proc/meminfo for MemAvailable (reported in kB).
         with open("/proc/meminfo", encoding="ascii") as meminfo:
             for line in meminfo:
                 if line.startswith("MemAvailable:"):
@@ -90,16 +93,20 @@ class TimeShiftConfig:
     # Returns: None.
     # Purpose: Align all limits to whole TS packets.
     def __post_init__(self) -> None:
+        # Disk history must hold at least 1024 packets.
         self.disk_limit = max(self.ts_packet_size * 1024,
                               align_to_packets(self.disk_limit, self.ts_packet_size))
+        # RAM-only mode: effectively unlimited RAM so the disk phase never starts.
         if self.ram_only:
             self.ram_limit = align_to_packets(1 << 60, self.ts_packet_size)
+        # Otherwise the RAM phase can never be larger than the disk history.
         else:
             self.ram_limit = min(align_to_packets(self.ram_limit, self.ts_packet_size), self.disk_limit)
         self.block_size = max(self.ts_packet_size,
                               align_to_packets(self.block_size, self.ts_packet_size))
 
 
+# Storage phase: RAM only, RAM being copied to disk, or disk only.
 class StorageMode(Enum):
     RAM = auto()
     COPYING = auto()
@@ -142,20 +149,24 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Create the object and set up the values and resources it needs.
     def __init__(self, config: TimeShiftConfig, name: str = "timeshift") -> None:
+        # Configuration and the size limits taken from it.
         self.config = config
         self.name = name
         self.packet = config.ts_packet_size
         self.disk_limit = config.disk_limit
         self.ram_limit = config.ram_limit
+        # History retention, pin and hole-punch progress.
         # None = keep everything.
         self.retention: int | None = config.disk_limit
         self.pin: int | None = None
         self.punched_position = 0
         self.punch_supported = True
+        # A RAM limit of 0 skips the RAM phase and writes to disk right away.
         self.state = StorageState(
             mode=StorageMode.RAM if self.ram_limit > 0 else StorageMode.DISK,
             ram_limit=self.ram_limit,
         )
+        # Synchronisation, file descriptors and reader accounting.
         self.cond = threading.Condition()
         # Serialises disk writes of the writer and the copier thread.
         self.io_lock = threading.Lock()
@@ -164,6 +175,7 @@ class HybridStorage:
         self.ram_readers = 0
         self.running = False
         self.closed = False
+        # Cancellation flag, writer queue, worker threads, disk sync and change callback.
         self.cancel = threading.Event()
         self.queue = ByteQueue(config.transition_queue_size * config.block_size)
         self.writer_thread: threading.Thread | None = None
@@ -176,6 +188,7 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Create the RAM (or disk) storage and start the writer thread.
     def start(self) -> None:
+        # RAM phase uses an anonymous memfd; a zero RAM limit opens the disk file directly.
         if self.state.mode is StorageMode.RAM:
             self.ram_fd = os.memfd_create(f"{mvt_common.APP_NAME}-{self.name}", os.MFD_CLOEXEC)
         else:
@@ -197,11 +210,13 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Stop all threads, release RAM and delete the disk file.
     def close(self, wait: bool = True) -> None:
+        # Mark as stopped and wake readers that wait for new data.
         with self.cond:
             if self.closed:
                 return
             self.running = False
             self.cond.notify_all()
+        # Stop the copier, the writer queue and wait for both threads (unless called from one).
         self.cancel.set()
         self.queue.close()
         for thread in (self.writer_thread, self.copier_thread):
@@ -217,6 +232,9 @@ class HybridStorage:
             self.ram_fd = self.disk_fd = None
             self.cond.notify_all()
 
+        # Inputs: none.
+        # Returns: None.
+        # Purpose: Close both file descriptors and delete the disk file, ignoring errors.
         def release() -> None:
             for fd in (ram_fd, disk_fd):
                 if fd is not None:
@@ -240,8 +258,10 @@ class HybridStorage:
     # Returns: bool.
     # Purpose: Hand a block of whole TS packets to the writer thread.
     def put(self, data: bytes) -> bool:
+        # Only whole TS packets keep the packet grid of the stream intact.
         if len(data) % self.packet:
             raise ValueError(tr("Text0154"))
+        # Queue overflow: warn about the dropped data unless the storage is shutting down.
         if self.queue.put(data):
             return True
         if self.running:
@@ -253,13 +273,16 @@ class HybridStorage:
     # Purpose: Writer thread: the only place that writes new stream data.
     def _writer_loop(self) -> None:
         while True:
+            # Timeout with no data: exit once the queue is closed or the storage stopped.
             data = self.queue.get(timeout=1.0)
             if data is None:
                 if self.queue.closed or not self.running:
                     return
                 continue
+            # After a fatal error new data is discarded; existing data stays readable.
             if self.state.error is not None:
                 continue
+            # Store the block and free released history; I/O errors put the storage in error state.
             try:
                 self._write(data)
                 self._punch_released()
@@ -267,6 +290,7 @@ class HybridStorage:
                 self.fail(tr("Text0155", error=exc.strerror or exc))
             except ValueError as exc:
                 self.fail(str(exc))
+            # Periodically flush the disk file so a crash loses at most one sync interval.
             interval = self.config.disk_sync_interval
             if interval > 0 and self.disk_fd is not None and time.monotonic() - self.last_sync >= interval:
                 self.last_sync = time.monotonic()
@@ -280,9 +304,11 @@ class HybridStorage:
     # Purpose: Store one block according to the current storage mode.
     def _write(self, data: bytes) -> None:
         view = memoryview(data)
+        # One block may straddle the RAM limit: write in chunks until it is consumed.
         while view:
             position = self.state.write_position
             if self.state.mode is StorageMode.RAM:
+                # RAM phase: fill up to the RAM limit, then switch to the disk transition.
                 room = self.ram_limit - position
                 chunk = view[:room]
                 self._pwrite_all(self.ram_fd, chunk, position)
@@ -292,6 +318,7 @@ class HybridStorage:
                     self._start_transition()
                     if self.state.error is not None:
                         return
+            # COPYING/DISK phase: new data goes directly to the disk file.
             else:
                 self._write_disk(view, position)
                 self._advance(len(view))
@@ -323,10 +350,12 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Advance valid_start according to retention and pin (cond held).
     def _update_valid_start(self) -> None:
+        # Keep the newest retention bytes, extended back to the pin if one is set.
         end = self.state.write_position
         start = end - self.retention if self.retention is not None else 0
         if self.pin is not None:
             start = min(start, self.pin)
+        # Align to the packet grid; valid_start only ever moves forward.
         start -= start % self.packet
         if start > self.state.valid_start:
             self.state.valid_start = start
@@ -335,13 +364,16 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Writer thread: free the blocks of released history.
     def _punch_released(self) -> None:
+        # Punch only page-aligned ranges up to valid_start.
         with self.cond:
             target = self.state.valid_start - self.state.valid_start % PAGE_SIZE
             ram_fd, disk_fd = self.ram_fd, self.disk_fd
+        # Skip if punching failed before, nothing is new or the step is still too small.
         if (not self.punch_supported or target <= self.punched_position
                 or target - self.punched_position < PUNCH_STEP):
             return
         start, length = self.punched_position, target - self.punched_position
+        # Free the range in RAM and disk file; io_lock keeps the copier from writing meanwhile.
         try:
             with self.io_lock:
                 for fd in (ram_fd, disk_fd):
@@ -361,6 +393,7 @@ class HybridStorage:
     def _pwrite_all(fd: int | None, data: memoryview, offset: int) -> None:
         if fd is None:
             raise OSError(errno.EBADF, tr("Text0156"))
+        # pwrite() may write partially: repeat until done; zero bytes means an I/O error.
         done = 0
         while done < len(data):
             written = os.pwrite(fd, data[done:], offset + done)
@@ -382,11 +415,13 @@ class HybridStorage:
     # Returns: None.
     # Purpose: RAM is full: switch to direct disk writes and start the copy.
     def _start_transition(self) -> None:
+        # Open the disk file; failing here is fatal for the storage.
         try:
             fd = self._open_disk()
         except OSError as exc:
             self.fail(tr("Text0158", error=exc.strerror or exc))
             return
+        # From transition_position on, new data goes to disk; older data is copied from RAM.
         with self.cond:
             self.disk_fd = fd
             self.state.transition_position = self.state.write_position
@@ -394,6 +429,7 @@ class HybridStorage:
             self.state.mode = StorageMode.COPYING
             self.cond.notify_all()
         dprint(f"[TimeShift] RAM-Grenze erreicht ({self.ram_limit} Bytes) – Umschaltung auf HDD", flush=True)
+        # Copy the RAM range in a separate thread so the writer is not blocked.
         self.copier_thread = threading.Thread(
             target=self._copy_ram, name="MvT-TV-RamCopier", daemon=True)
         self.copier_thread.start()
@@ -406,6 +442,7 @@ class HybridStorage:
         end = self.state.transition_position
         position = 0
         try:
+            # Copy block by block until the transition position; close() aborts via cancel.
             while position < end:
                 if self.cancel.is_set():
                     return
@@ -413,6 +450,7 @@ class HybridStorage:
                 data = os.pread(self.ram_fd, count, position)
                 if len(data) != count:
                     raise OSError(errno.EIO, tr("Text0159", position=position))
+                # Write under io_lock so a concurrent hole punch cannot be overwritten by stale data.
                 with self.io_lock:
                     with self.cond:
                         valid_start = self.state.valid_start
@@ -420,12 +458,14 @@ class HybridStorage:
                     skip = max(0, min(count, valid_start - position))
                     if skip < count:
                         self._pwrite_all(self.disk_fd, memoryview(data)[skip:], position + skip)
+                # Publish copy progress so readers switch from RAM to disk for this range.
                 position += count
                 with self.cond:
                     self.state.copied_position = position
         except OSError as exc:
             self.fail(tr("Text0160", error=exc.strerror or exc))
             return
+        # Copy complete: switch to DISK and wait until no reader uses the RAM anymore.
         with self.cond:
             self.state.mode = StorageMode.DISK
             self.cond.notify_all()
@@ -433,6 +473,7 @@ class HybridStorage:
                 self.cond.wait(0.5)
             if self.cancel.is_set():
                 return  # close() releases the RAM
+            # Release the memfd outside the lock.
             ram_fd, self.ram_fd = self.ram_fd, None
         if ram_fd is not None:
             os.close(ram_fd)
@@ -443,6 +484,7 @@ class HybridStorage:
     # Returns: None.
     # Purpose: Enter the defined error state; existing data stays readable.
     def fail(self, message: str) -> None:
+        # Keep the first error message; later errors are usually consequences.
         with self.cond:
             if self.state.error is None:
                 self.state.error = message
@@ -458,6 +500,9 @@ class HybridStorage:
             self.state.warning = message
         dprint(f"[TimeShift] Warnung: {message}", flush=True)
 
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Notify the on_change callback; its exceptions must not hit the storage threads.
     def _changed(self) -> None:
         callback = self.on_change
         if callback is not None:
@@ -479,29 +524,36 @@ class HybridStorage:
     # Purpose: Read from any storage area; waits at the live end while running.
     def read(self, offset: int, size: int, wait: bool = True) -> bytes:
         with self.cond:
+            # Block at the live end until new data is published, the storage stops or fails.
             while (wait and self.running and not self.closed and self.state.error is None
                    and offset >= self.state.published_position):
                 self.cond.wait(1.0)
             if self.closed or offset >= self.state.published_position or size <= 0:
                 return b""
+            # Take a state snapshot and register as RAM reader so the memfd is not closed meanwhile.
             state = replace(self.state)
             use_ram = state.mode is not StorageMode.DISK and self.ram_fd is not None
             if use_ram:
                 self.ram_readers += 1
             ram_fd, disk_fd = self.ram_fd, self.disk_fd
+        # Read outside the lock; each pass serves the part from one storage area.
         end = min(offset + size, state.published_position)
         result = bytearray()
         try:
             position = offset
             while position < end:
+                # Released history reads as null packets.
                 if position < state.valid_start:
                     count = min(end, state.valid_start) - position
                     result += self._null_fill(position, count)
+                # Whole stream still in RAM.
                 elif use_ram and state.mode is StorageMode.RAM:
                     result += self._pread(ram_fd, position, end - position)
+                # Range not yet copied to disk: read it from RAM.
                 elif use_ram and state.copied_position <= position < state.transition_position:
                     count = min(end, state.transition_position) - position
                     result += self._pread(ram_fd, position, count)
+                # Disk file; while copying, stop at the copied position (the rest comes from RAM).
                 else:
                     limit = end
                     if use_ram and position < state.copied_position:
@@ -509,10 +561,12 @@ class HybridStorage:
                     result += self._read_disk(disk_fd, position, limit - position)
                 position = offset + len(result)
         finally:
+            # Unregister the RAM reader so the copier may free the memfd.
             if use_ram:
                 with self.cond:
                     self.ram_readers -= 1
                     self.cond.notify_all()
+        # Re-check valid_start after reading to catch ranges released during the read.
         with self.cond:
             valid_start = self.state.valid_start
         if offset < valid_start:
@@ -543,6 +597,7 @@ class HybridStorage:
     # Returns: bytes.
     # Purpose: TS null packets aligned to the packet grid of the stream.
     def _null_fill(self, position: int, count: int) -> bytes:
+        # Start inside the packet grid at the offset of position, then cut to count bytes.
         start = position % self.packet
         packets = (start + count + self.packet - 1) // self.packet
         return (TS_NULL_PACKET * packets)[start:start + count]

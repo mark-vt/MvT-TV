@@ -34,16 +34,19 @@ class SatIpClient(StreamReceiver):
         self.rtsp_port = rtsp_port
         self.url = url
 
+        # RTSP control connection and RTP data socket of the current session.
         self.rtsp_sock: socket.socket | None = None
         self.rtsp_lock = threading.Lock()
         self.rtp_sock: socket.socket | None = None
         self.session: str | None = None
         self.rtsp_uri: str | None = None
         self.cseq = 1
+        # Worker threads and the event that ends them.
         self.stop_event = threading.Event()
         self.receive_thread: threading.Thread | None = None
         self.keepalive_thread: threading.Thread | None = None
         self.last_url = ""
+        # Receive statistics for diagnostics and error messages.
         self.rtp_packets = 0
         self.rtp_valid_packets = 0
         self.ts_payloads = 0
@@ -78,8 +81,10 @@ class SatIpClient(StreamReceiver):
             self.rtp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
         except OSError:
             pass
+        # Bind to any free port; the 1 s timeout lets the receive loop check for stop.
         self.rtp_sock.bind(("0.0.0.0", 0))
         self.rtp_sock.settimeout(1.0)
+        # Log the buffer size the kernel actually granted.
         try:
             actual = self.rtp_sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
             dprint(f"[RTP] Empfangspuffer: {actual} Bytes", flush=True)
@@ -103,10 +108,13 @@ class SatIpClient(StreamReceiver):
     # Returns: str.
     # Purpose: Send one RTSP command and return the receiver response.
     def _request(self, method: str, uri: str, headers: dict[str, str] | None = None) -> str:
+        # Hold the lock for request and response so concurrent requests
+        # (e.g. keepalive vs. TEARDOWN) cannot mix their replies.
         with self.rtsp_lock:
             if self.rtsp_sock is None:
                 raise RuntimeError(tr("Text0122"))
 
+            # Build the request line and mandatory headers; CSeq numbers each request.
             lines = [
                 f"{method} {uri} RTSP/1.0",
                 f"CSeq: {self.cseq}",
@@ -122,6 +130,7 @@ class SatIpClient(StreamReceiver):
             self.rtsp_sock.sendall(data)
 
             response = self._recv_rtsp_response()
+        # Any non-2xx status line is treated as a failed request.
         status = response.split("\r\n", 1)[0]
         if not re.search(r"RTSP/1\.[0-9]\s+2\d\d", status):
             raise RuntimeError(tr("Text0123", status=status))
@@ -132,6 +141,8 @@ class SatIpClient(StreamReceiver):
     # Returns: None.
     # Purpose: Periodically contact the receiver so it keeps the current stream session open.
     def _start_keepalive(self, session_header: str) -> None:
+        # Refresh well within the session timeout announced by the receiver
+        # (default 60 s): half the timeout, clamped to 5..20 s.
         timeout_match = re.search(r"(?i)(?:^|;)\s*timeout\s*=\s*(\d+)", session_header)
         session_timeout = int(timeout_match.group(1)) if timeout_match else 60
         interval = max(5, min(20, session_timeout // 2))
@@ -140,6 +151,7 @@ class SatIpClient(StreamReceiver):
         # Returns: None.
         # Purpose: Keep the receiver session open while the stream is playing.
         def keepalive_loop() -> None:
+            # Send an OPTIONS request with the session id every interval until stopped.
             while not self.stop_event.wait(interval):
                 if not self.rtsp_uri or not self.session:
                     return
@@ -148,6 +160,7 @@ class SatIpClient(StreamReceiver):
                         "OPTIONS", self.rtsp_uri,
                         {"Session": self.session},
                     )
+                # A failure during shutdown is expected; otherwise log it and give up.
                 except Exception as exc:
                     if not self.stop_event.is_set():
                         dprint(f"[SAT>IP] RTSP-Keepalive fehlgeschlagen: {exc}", flush=True)
@@ -165,17 +178,20 @@ class SatIpClient(StreamReceiver):
     def _recv_rtsp_response(self) -> str:
         assert self.rtsp_sock is not None
         data = b""
+        # Read until the blank line that ends the header block.
         while b"\r\n\r\n" not in data:
             chunk = self.rtsp_sock.recv(4096)
             if not chunk:
                 raise ConnectionError(tr("Text0124"))
             data += chunk
 
+        # Determine the body length announced in the header (0 if absent).
         header, rest = data.split(b"\r\n\r\n", 1)
         header_text = header.decode("latin1")
         match = re.search(r"(?im)^Content-Length:\s*(\d+)\s*$", header_text)
         content_length = int(match.group(1)) if match else 0
 
+        # Read the rest of the body unless the connection closes early.
         while len(rest) < content_length:
             chunk = self.rtsp_sock.recv(4096)
             if not chunk:
@@ -193,7 +209,7 @@ class SatIpClient(StreamReceiver):
         match = re.search(rf"(?im)^{re.escape(name)}:\s*(.+?)\s*$", response)
         return match.group(1).strip() if match else None
 
-    # Extract the RTP client port negotiated by SETUP.
+    # Extract the receiver's RTP server port negotiated by SETUP.
     # Inputs: response.
     # Returns: int | None.
     # Purpose: Read the receiver RTP port from its RTSP transport response.
@@ -215,6 +231,8 @@ class SatIpClient(StreamReceiver):
         # Purpose: Receive video packets from the receiver and pass them to the consumers.
         def receive_loop() -> None:
             assert self.rtp_sock is not None
+            # Receive datagrams until stop; timeouts only re-check the stop flag,
+            # a socket error (socket closed by stop()) ends the loop.
             while not self.stop_event.is_set():
                 try:
                     packet, _addr = self.rtp_sock.recvfrom(65536)
@@ -236,6 +254,7 @@ class SatIpClient(StreamReceiver):
 
                 # RTP header is normally 12 bytes. CSRC and extension fields
                 # are handled so the consumers receive a clean MPEG-TS payload.
+                # Drop packets that are too short or not RTP version 2.
                 if len(packet) < 12:
                     self.rtp_bad_packets += 1
                     continue
@@ -248,6 +267,8 @@ class SatIpClient(StreamReceiver):
                 if self.last_rtp_sequence is not None:
                     expected = (self.last_rtp_sequence + 1) & 0xFFFF
                     if sequence != expected:
+                        # Forward gaps below half the 16-bit range count as lost
+                        # packets; larger ones are reordered/duplicate packets.
                         gap = (sequence - expected) & 0xFFFF
                         if 0 < gap < 0x8000:
                             self.rtp_sequence_gaps += gap
@@ -258,12 +279,14 @@ class SatIpClient(StreamReceiver):
                             )
                 self.last_rtp_sequence = sequence
 
+                # Payload starts after the fixed header plus the CSRC list.
                 cc = packet[0] & 0x0F
                 has_extension = bool(packet[0] & 0x10)
                 offset = 12 + cc * 4
                 if len(packet) < offset:
                     continue
 
+                # Skip the header extension (4-byte header + length in 32-bit words).
                 if has_extension:
                     if len(packet) < offset + 4:
                         continue
@@ -272,6 +295,7 @@ class SatIpClient(StreamReceiver):
                     )
                     offset += 4 + extension_length * 4
 
+                # Padding bit set: the last byte gives the number of padding bytes to strip.
                 if packet[0] & 0x20:
                     if not packet:
                         continue
@@ -284,6 +308,8 @@ class SatIpClient(StreamReceiver):
                     continue
 
                 self.rtp_valid_packets += 1
+                # Statistics only: count payloads whose first (up to 7) TS packets
+                # start with the 0x47 sync byte.
                 if len(payload) >= 188 and payload[0] == 0x47:
                     good_ts = all(payload[i] == 0x47 for i in range(0, min(len(payload), 188 * 7), 188))
                     if good_ts:
@@ -303,6 +329,7 @@ class SatIpClient(StreamReceiver):
     # Returns: None.
     # Purpose: Ask the SAT>IP receiver to start sending the selected channel.
     def tune(self, url: str) -> None:
+        # End any previous session and reset the statistics for the new one.
         self.stop()
         self.rtp_packets = 0
         self.rtp_valid_packets = 0
@@ -325,6 +352,7 @@ class SatIpClient(StreamReceiver):
                           path, parts.query, ""))
         self.rtsp_uri = uri
 
+        # Open a fresh RTP port and RTSP connection; offer port and port+1 (RTP/RTCP).
         local_rtp_port = self._open_udp()
         self._open_rtsp()
 
@@ -337,6 +365,8 @@ class SatIpClient(StreamReceiver):
         dprint(f"RTSP URI:  {uri}", flush=True)
         dprint(f"Transport: {transport}", flush=True)
 
+        # SETUP creates the session; the Session header value is used without its
+        # ";timeout=..." parameter in later requests.
         response = self._request(
             "SETUP",
             uri,
@@ -352,12 +382,14 @@ class SatIpClient(StreamReceiver):
         dprint(f"Server port:    {self._transport_server_port(response)}", flush=True)
         dprint(f"Session:        {self.session}", flush=True)
 
+        # Start receiving before PLAY so the first RTP packets are not lost.
         self._start_receiver()
 
         headers = {}
         if self.session:
             headers["Session"] = self.session
 
+        # PLAY starts delivery; keep the session alive with the timeout from SETUP.
         play_response = self._request("PLAY", uri, headers)
         dprint("PLAY response:", play_response.replace("\r", "").strip(), flush=True)
         if self.session:
@@ -381,6 +413,7 @@ class SatIpClient(StreamReceiver):
     # Returns: None.
     # Purpose: Stop the relevant player or service and release its resources.
     def stop(self) -> None:
+        # Signal all threads to end; keep the receive thread to join it after closing sockets.
         self.stop_event.set()
         receive_thread = self.receive_thread
 
@@ -388,6 +421,7 @@ class SatIpClient(StreamReceiver):
             self.keepalive_thread.join(timeout=6)
         self.keepalive_thread = None
 
+        # Politely end the RTSP session so the receiver frees its tuner; errors are ignored.
         if self.rtsp_sock is not None and self.session:
             try:
                 self._request(
@@ -398,6 +432,7 @@ class SatIpClient(StreamReceiver):
             except Exception:
                 pass
 
+        # Closing the RTP socket also wakes the blocked receive loop.
         for sock in (self.rtp_sock, self.rtsp_sock):
             if sock is not None:
                 try:
@@ -408,6 +443,7 @@ class SatIpClient(StreamReceiver):
         if receive_thread is not None and receive_thread is not threading.current_thread():
             receive_thread.join(timeout=2)
 
+        # Forget the session so the next tune starts from a clean state.
         self.rtp_sock = None
         self.rtsp_sock = None
         self.session = None

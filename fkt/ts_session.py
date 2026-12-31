@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from fkt.inp_tuner import ReceiverLease
 
 
+# Life-cycle states of a session; mostly derived from the storage mode.
 class SessionState(Enum):
     STOPPED = auto()
     INITIALIZING = auto()
@@ -77,6 +78,7 @@ class TimeShiftSession:
     # Returns: None.
     # Purpose: Create storage, index and filter and start the filter thread.
     def start(self, program_info: ProgramInfo) -> None:
+        # Build index, hybrid storage and TS filter; the filter writes into the storage.
         assert self.config is not None
         self.state = SessionState.INITIALIZING
         self.index = TSIndex(self.config.index_interval_ms)
@@ -86,6 +88,7 @@ class TimeShiftSession:
         self.ts_filter.configure(program_info)
         # Receive backlog: a few seconds of a high bit-rate programme.
         self.input_queue = ByteQueue(32 * 1024 ** 2)
+        # Filter runs in its own thread so the receive callback never blocks on parsing.
         self.filter_thread = threading.Thread(
             target=self._filter_loop, name="MvT-TV-TSFilter", daemon=True)
         self.filter_thread.start()
@@ -95,13 +98,18 @@ class TimeShiftSession:
     # Returns: None.
     # Purpose: Receive consumer: queue raw TS data without blocking.
     def feed(self, data: bytes) -> None:
+        # Queue overflow means data was dropped: report it unless the session is closing.
         queue_ = self.input_queue
         if queue_ is not None and not queue_.put(data) and not queue_.closed and self.storage:
             self.storage.warn(tr("Text0152", bytes=queue_.overflow_bytes))
 
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Thread body: move queued receive data through the TS filter until closed.
     def _filter_loop(self) -> None:
         assert self.input_queue is not None and self.ts_filter is not None
         while True:
+            # Idle timeout: flush partial filter output; a closed queue ends the loop.
             data = self.input_queue.get(timeout=0.1)
             if data is None:
                 if self.input_queue.closed:
@@ -109,12 +117,19 @@ class TimeShiftSession:
                 self.ts_filter.flush()
                 continue
             self.ts_filter.feed(data)
+        # Drain the filter's remaining buffered data before the thread exits.
         self.ts_filter.stop()
 
+    # Inputs: block.
+    # Returns: None.
+    # Purpose: Filter output callback: append a filtered block to the storage.
     def _store(self, block: bytes) -> None:
         if self.storage is not None:
             self.storage.put(block)
 
+    # Inputs: pids.
+    # Returns: None.
+    # Purpose: Forward the PIDs detected by the filter to the session's callback.
     def _pids_found(self, pids: set[int]) -> None:
         if self.on_pids is not None:
             self.on_pids(pids)
@@ -133,20 +148,25 @@ class TimeShiftSession:
     # Returns: None.
     # Purpose: Update state and positions from the storage.
     def refresh(self) -> None:
+        # Stopped or stopping sessions keep their last known values.
         if self.storage is None or self.state in (SessionState.STOPPING, SessionState.STOPPED):
             return
         st = self.storage.snapshot()
         self.write_position = st.write_position
+        # Split the stored amount into RAM and disk shares depending on the storage phase.
         if st.mode is StorageMode.RAM:
             self.ram_position, self.disk_position = st.write_position, 0
         elif st.mode is StorageMode.COPYING:
+            # During the copy, the part not yet copied still lives in RAM.
             self.ram_position = st.transition_position - st.copied_position
             self.disk_position = st.write_position - st.transition_position + st.copied_position
         else:
             self.ram_position = 0
             self.disk_position = st.write_position - st.valid_start
+        # Drop index entries for data the disk ring has already released.
         if self.index is not None and st.valid_start:
             self.index.prune(st.valid_start)
+        # Map storage mode (or a storage error) to the session state.
         if st.error is not None:
             self.state = SessionState.ERROR
         elif st.mode is StorageMode.RAM:
@@ -160,9 +180,11 @@ class TimeShiftSession:
     # Returns: None.
     # Purpose: Release the receiver; stored data stays readable.
     def release_source(self) -> None:
+        # Take the lease first so a second call cannot release it twice.
         lease, self.lease = self.lease, None
         if lease is not None:
             lease.release()
+        # Closing the queue lets the filter thread finish its remaining data.
         if self.input_queue is not None:
             self.input_queue.close()
 
@@ -172,6 +194,7 @@ class TimeShiftSession:
     def stop(self, wait: bool = False) -> None:
         if self.state is SessionState.STOPPED:
             return
+        # Stop the producer first, then wait for the filter before closing the storage.
         self.release_source()
         self.state = SessionState.STOPPING
         if self.input_queue is not None:
@@ -206,10 +229,12 @@ class TimeShiftManager:
     # Returns: None.
     # Purpose: Delete timeshift files left behind by an earlier run.
     def _cleanup_directory(self, directory: Path) -> None:
+        # Clean each directory only once per program run.
         if directory in self.cleaned_directories:
             return
         self.cleaned_directories.add(directory)
         stale: list[Path] = []
+        # Collect stale files of earlier runs and older timeshift implementations.
         if directory.is_dir():
             stale += directory.glob(f"{mvt_common.APP_NAME}-timeshift-*.ts")
             # Files of the former ffmpeg/HLS timeshift.
@@ -220,6 +245,9 @@ class TimeShiftManager:
             stale += directory.glob("tssnap*.m3u8")
             stale.append(directory / "mpv_native_cache")
 
+        # Inputs: none.
+        # Returns: None.
+        # Purpose: Delete the collected stale files and directories, ignoring errors.
         def remove() -> None:
             for path in stale:
                 if path.is_dir():
@@ -230,6 +258,7 @@ class TimeShiftManager:
                     except OSError:
                         pass
 
+        # Delete in the background so starting the session is not delayed.
         threading.Thread(target=remove, name="MvT-TV-Cleanup", daemon=True).start()
 
     # Inputs: channel_id, program_info, config, on_pids.
@@ -239,12 +268,14 @@ class TimeShiftManager:
                       config: TimeShiftConfig,
                       on_pids: Callable[[set[int]], None] | None = None) -> TimeShiftSession:
         self._cleanup_directory(config.disk_path.parent)
+        # Each session gets a unique id and its own disk file next to the configured path.
         session_id = uuid.uuid4().hex[:12]
         config = replace(config, disk_path=config.disk_path.parent / f"{mvt_common.APP_NAME}-timeshift-{session_id}.ts")
         session = TimeShiftSession(
             session_id=session_id, channel_id=channel_id, state=SessionState.STOPPED,
             start_time=time.time(), config=config, on_pids=on_pids,
         )
+        # Register the session only after it started, then expose it via the stream server.
         session.start(program_info)
         self.sessions[session_id] = session
         self.stream.attach(session.session_id, session.storage)
@@ -256,6 +287,7 @@ class TimeShiftManager:
     def stop_session(self, session: TimeShiftSession | None, wait: bool = False) -> None:
         if session is None:
             return
+        # Unregister and detach first so no new stream readers can reach the session.
         self.sessions.pop(session.session_id, None)
         self.stream.detach(session.session_id)
         session.stop(wait=wait)

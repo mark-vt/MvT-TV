@@ -134,6 +134,7 @@ class SettingsDialog(tk.Toplevel):
 
         self.vars: dict[str, tk.StringVar] = {}
 
+        # Scrollable area: a canvas with a vertical scrollbar hosts the settings frame.
         container = ttk.Frame(self)
         container.pack(fill="both", expand=True)
         canvas = tk.Canvas(container, highlightthickness=0)
@@ -144,6 +145,7 @@ class SettingsDialog(tk.Toplevel):
 
         frame = ttk.Frame(canvas, padding=12)
         content_window = canvas.create_window((0, 0), window=frame, anchor="nw")
+        # Keep the scroll region in sync with the content and stretch it to the canvas width.
         frame.bind(
             "<Configure>",
             lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
@@ -152,10 +154,12 @@ class SettingsDialog(tk.Toplevel):
             "<Configure>",
             lambda event: canvas.itemconfigure(content_window, width=event.width),
         )
+        # Mouse-wheel scrolling is active only while the pointer is over the canvas.
         canvas.bind("<Enter>", lambda _event: self._bind_mousewheel(canvas))
         canvas.bind("<Leave>", lambda _event: self._unbind_mousewheel())
         canvas.bind("<Destroy>", lambda _event: self._unbind_mousewheel())
 
+        # One row per text setting: label plus a widget suited to the value type.
         for row, (label, key) in enumerate(fields):
             label_widget = ttk.Label(frame, text=tr(label))
             label_widget.grid(
@@ -163,6 +167,7 @@ class SettingsDialog(tk.Toplevel):
             )
             var = tk.StringVar(value=config.get(key))
             self.vars[key] = var
+            # Fixed choices get a read-only combobox; the password is masked.
             if key == "tvh_login_mode":
                 entry = ttk.Combobox(frame, textvariable=var,
                                      values=("auto", "on", "off"),
@@ -186,6 +191,7 @@ class SettingsDialog(tk.Toplevel):
             )
             self._help(key, label_widget, entry)
 
+            # Path settings get a "..." button that opens a file or folder chooser.
             if key in ("m3u_file", "timeshift_directory", "recording_directory"):
                 if key == "m3u_file":
                     ttk.Button(
@@ -199,6 +205,7 @@ class SettingsDialog(tk.Toplevel):
                     ).grid(row=row, column=2, padx=(5, 0))
 
         row = len(fields)
+        # Player selection (mpv or VLC); unknown stored values fall back to mpv.
         label_widget = ttk.Label(frame, text=tr("Text0202"))
         label_widget.grid(row=row, column=0, sticky="w", pady=4)
         player = self.config.get("player").lower()
@@ -211,6 +218,7 @@ class SettingsDialog(tk.Toplevel):
         vlc_button.pack(side="left", padx=(12, 0))
         self._help("player", label_widget, mpv_button, vlc_button)
         row += 1
+        # Stream source: direct, Tvheadend or local DVB API, as a row of radio buttons.
         label_widget = ttk.Label(frame, text=tr("Text0203"))
         label_widget.grid(row=row, column=0, sticky="w", pady=4)
         self.source_var = tk.StringVar(value=self.config.get("source_mode"))
@@ -223,6 +231,7 @@ class SettingsDialog(tk.Toplevel):
             source_buttons.append(button)
         self._help("source_mode", label_widget, *source_buttons)
         row += 1
+        # Window anchor: show translated labels, map back to the anchor key on save.
         label_widget = ttk.Label(frame, text=tr("Text0207"))
         label_widget.grid(row=row, column=0, sticky="w", pady=4)
         self.anchors = {key: tr(text) for key, text in WINDOW_ANCHORS.items()}
@@ -233,6 +242,7 @@ class SettingsDialog(tk.Toplevel):
         combo.grid(row=row, column=1, sticky="ew", pady=4)
         self._help("window_anchor", label_widget, combo)
         row += 1
+        # View mode at start-up ("0".."3"), shown with translated labels; default "1".
         label_widget = ttk.Label(frame, text=tr("Text0208"))
         label_widget.grid(row=row, column=0, sticky="w", pady=4)
         self.view_modes = {
@@ -250,6 +260,7 @@ class SettingsDialog(tk.Toplevel):
         self._help("view_start_mode", label_widget, combo)
         row += 1
 
+        # Boolean options are stored as "true"/"false" strings and shown as checkboxes.
         self.ram_var = tk.BooleanVar(value=self.config.get("timeshift_ram_phase").lower() == "true")
         self.adaptive_var = tk.BooleanVar(value=self.config.get("adaptive_speed").lower() == "true")
         self.list_autoclose_var = tk.BooleanVar(value=self.config.get("list_autoclose").lower() == "true")
@@ -268,6 +279,7 @@ class SettingsDialog(tk.Toplevel):
             self._help(key, check)
             row += 1
 
+        # Key bindings: action name -> label text key; stored as "key_<action>".
         self.key_vars: dict[str, tk.StringVar] = {}
         key_labels = {
             "start": "Text0500",
@@ -288,10 +300,12 @@ class SettingsDialog(tk.Toplevel):
             "live": "Text0516",
             "aspect": "Text0517",
             "channel_list": "Text0518",
+            "schedule": "Text0519",
         }
         key_frame = ttk.LabelFrame(frame, text=tr("Text0217"))
         key_frame.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         row += 1
+        # Lay out the key entries in two columns of label/entry pairs.
         for i, (action, label) in enumerate(key_labels.items()):
             key_row, col = divmod(i, 2)
             key_label = ttk.Label(key_frame, text=tr(label))
@@ -326,6 +340,7 @@ class SettingsDialog(tk.Toplevel):
         # ESC closes the dialog without saving.
         self.bind("<Escape>", lambda _event: self.destroy())
 
+        # Keep the dialog above its parent and make it modal.
         self.transient(parent)
         self.grab_set()
 
@@ -357,9 +372,11 @@ class SettingsDialog(tk.Toplevel):
             width, height = self.winfo_width(), self.winfo_height()
         except tk.TclError:
             return
+        # Ignore unmapped windows (size 1x1) and clamp to the minimum size.
         if not isinstance(width, int) or not isinstance(height, int) or width <= 1 or height <= 1:
             return
         size = (max(self.min_size, width), max(self.min_size, height))
+        # Persist only real changes so the config file is not rewritten needlessly.
         if size != self.initial_size:
             self.config.set("settings_size", f"{size[0]}x{size[1]}")
             self.config.save()
@@ -387,6 +404,7 @@ class SettingsDialog(tk.Toplevel):
     # Purpose: Scroll the settings panel in response to a mouse-wheel event.
     @staticmethod
     def _on_mousewheel(canvas: tk.Canvas, event: tk.Event) -> None:
+        # Large deltas scroll in 120-unit notches; small ones scroll at least one unit.
         delta = int(event.delta)
         steps = int(delta / 120) if abs(delta) >= 120 else (1 if delta > 0 else -1)
         canvas.yview_scroll(-steps, "units")
@@ -413,7 +431,7 @@ class SettingsDialog(tk.Toplevel):
         if filename:
             self.vars["m3u_file"].set(filename)
 
-    # Open a directory chooser for the timeshift ringbuffer.
+    # Open a directory chooser for the timeshift or recording directory.
     # Inputs: key.
     # Returns: None.
     # Purpose: Ask the user to select a folder for recordings or timeshift data.
@@ -430,7 +448,9 @@ class SettingsDialog(tk.Toplevel):
     # Returns: None.
     # Purpose: Save the settings selected in the dialog.
     def save(self) -> None:
+        # Validate all numeric/format fields first; any ValueError aborts saving.
         try:
+            # Plain numbers: ports, jump widths, timeouts and buffer sizes.
             int(self.vars["rtsp_port"].get())
             int(self.vars["tvh_port"].get())
             int(self.vars["small_jump"].get())
@@ -444,10 +464,12 @@ class SettingsDialog(tk.Toplevel):
             volume_step = int(self.vars["volume_step"].get())
             if not (1 <= volume_step <= 100):
                 raise ValueError("volume_step")
+            # LNB frequencies and the adapter list ("auto" or comma-separated numbers).
             for key in ("lnb_lof_low", "lnb_lof_high", "lnb_switch"):
                 float(self.vars[key].get().replace(",", "."))
             if not re.fullmatch(r"\s*(auto|\d+(\s*,\s*\d+)*)\s*", self.vars["dvb_adapters"].get().lower()):
                 raise ValueError("dvb_adapters")
+            # Range checks for buffering, appearance and timing values.
             target_s = float(self.vars["buffer_target_s"].get().replace(",", "."))
             if not (1.0 <= target_s <= 9.0):
                 raise ValueError("target")
@@ -471,6 +493,7 @@ class SettingsDialog(tk.Toplevel):
             zoom = float(self.vars["zoom"].get().replace(",", "."))
             if not (mvt_common.ZOOM_MIN <= zoom <= mvt_common.ZOOM_MAX):
                 raise ValueError("zoom")
+            # Adaptive playback speed must stay within 0.5..1.0 (min) and 1.0..1.5 (max).
             speed_min = float(self.vars["speed_min"].get().replace(",", "."))
             speed_max = float(self.vars["speed_max"].get().replace(",", "."))
             if not (0.5 <= speed_min <= 1.0 and 1.0 <= speed_max <= 1.5):
@@ -483,6 +506,7 @@ class SettingsDialog(tk.Toplevel):
             )
             return
 
+        # Store text settings; the language combobox value is reduced to its number.
         for key, var in self.vars.items():
             value = var.get().strip()
             if key == "language":
@@ -494,6 +518,7 @@ class SettingsDialog(tk.Toplevel):
         self.config.set("timeshift_ram_phase", "true" if self.ram_var.get() else "false")
         self.config.set("adaptive_speed", "true" if self.adaptive_var.get() else "false")
         self.config.set("source_mode", self.source_var.get())
+        # Translate the displayed anchor/view-mode labels back to their stored keys.
         reverse_anchors = {label: key for key, label in self.anchors.items()}
         self.config.set("window_anchor", reverse_anchors.get(self.anchor_var.get(), "top-right"))
         reverse_modes = {label: key for key, label in self.view_modes.items()}
@@ -502,6 +527,7 @@ class SettingsDialog(tk.Toplevel):
         self.config.set("debug_cli", "true" if self.debug_var.get() else "false")
         self.config.set("rec_parallel_timeshift", "true" if self.rec_parallel_var.get() else "false")
 
+        # Write the config file and close the dialog, signalling success to the caller.
         self.config.save()
         self.result = True
         self.destroy()

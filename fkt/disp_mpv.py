@@ -80,6 +80,7 @@ class MpvDisplay:
     def start(self, window_id: int, source: str, probe_s: float = 2.0,
               adaptive: dict[str, float] | None = None) -> None:
         self.stop()
+        # Reset the per-session state of a previous run.
         self.stop_event.clear()
         self.props.clear()
         self.adaptive = adaptive
@@ -87,11 +88,14 @@ class MpvDisplay:
         self.current_speed = adaptive["min"] if adaptive else 1.0
         self.buffer_ahead = None
         self.loading = False
+        # Remove a stale socket so _connect only sees the one created by the new mpv.
         try:
             self.ipc_path.unlink()
         except FileNotFoundError:
             pass
+        # Read-ahead limit: the configured buffer cap in live mode, else 10 s.
         readahead = adaptive["cap"] if adaptive else 10.0
+        # Embedded, input-less mpv with IPC control and fast stream probing.
         cmd = [
             self.executable,
             "--no-terminal",
@@ -126,6 +130,7 @@ class MpvDisplay:
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        # Once IPC is up, subscribe to the state properties and start the speed control.
         self._connect()
         for number, name in enumerate(_OBSERVED, start=1):
             self.command("observe_property", number, name)
@@ -133,11 +138,15 @@ class MpvDisplay:
             target=self._speed_controller, name="MvT-TV-mpv-speed", daemon=True)
         self.speed_thread.start()
 
+    # Inputs: source.
+    # Returns: None.
+    # Purpose: Load a new input into the running mpv instance.
     def replace_source(self, source: str) -> None:
         """Replace the current input without restarting the mpv process."""
         if not self.alive() or self.sock is None:
             raise RuntimeError(tr("Text0134", status="mpv ist nicht aktiv"))
         was_paused = self.paused
+        # Forget the old file's values and ignore late updates for it until start-file.
         self.loading = True
         for name in _FILE_PROPERTIES:
             self.props.pop(name, None)
@@ -146,6 +155,7 @@ class MpvDisplay:
         if not isinstance(reply, dict) or reply.get("error") != "success":
             self.loading = False
             raise RuntimeError(f"mpv konnte den Stream nicht wechseln: {reply}")
+        # Keep a paused player paused on the new input as well.
         if was_paused:
             self.command("set_property", "pause", True)
             self.props["pause"] = True
@@ -155,7 +165,9 @@ class MpvDisplay:
     # Purpose: Connect the persistent IPC socket and start the reader thread.
     def _connect(self, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + timeout
+        # Poll until mpv has created its socket and accepts the connection, or time runs out.
         while time.monotonic() < deadline:
+            # mpv exited during startup: report its exit code instead of waiting.
             if self.process is not None and self.process.poll() is not None:
                 raise RuntimeError(tr("Text0134", status=self.process.returncode))
             if self.ipc_path.exists():
@@ -164,6 +176,7 @@ class MpvDisplay:
                     sock.connect(str(self.ipc_path))
                 except OSError:
                     sock.close()
+                # Connected: keep the socket and process its messages in a reader thread.
                 else:
                     self.sock = sock
                     self.reader_thread = threading.Thread(
@@ -171,6 +184,7 @@ class MpvDisplay:
                     self.reader_thread.start()
                     return
             time.sleep(0.05)
+        # No IPC connection within the timeout: kill mpv and report the failure.
         self.stop()
         raise RuntimeError(tr("Text0135"))
 
@@ -179,6 +193,7 @@ class MpvDisplay:
     # Purpose: Read replies, property changes and events sent by mpv.
     def _reader(self, sock: socket.socket) -> None:
         pending = b""
+        # Receive until the socket is closed or fails (mpv quit or stop() was called).
         while True:
             try:
                 chunk = sock.recv(65536)
@@ -187,6 +202,7 @@ class MpvDisplay:
             if not chunk:
                 break
             pending += chunk
+            # Messages are newline-terminated JSON; keep an incomplete tail for the next chunk.
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
                 try:
@@ -194,6 +210,7 @@ class MpvDisplay:
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 self._handle_message(message)
+        # Connection gone: wake all callers still waiting for a reply (they get None).
         with self.pending_lock:
             for slot in self.pending.values():
                 slot[0].set()
@@ -204,6 +221,7 @@ class MpvDisplay:
     # Purpose: Dispatch one decoded IPC message from mpv.
     def _handle_message(self, message: dict) -> None:
         request_id = message.get("request_id")
+        # Command reply: hand it to the waiting _send call and wake it up.
         if request_id is not None and "event" not in message:
             with self.pending_lock:
                 slot = self.pending.pop(request_id, None)
@@ -212,13 +230,16 @@ class MpvDisplay:
                 slot[0].set()
             return
         event = message.get("event")
+        # New input started: values of the previous file are now invalid.
         if event == "start-file":
             self.loading = False
             for name in _FILE_PROPERTIES:
                 self.props.pop(name, None)
+        # Cache observed property values; pass pause/EOF changes on to the app.
         elif event == "property-change":
             name = message.get("name")
             if isinstance(name, str):
+                # Late value of the file being replaced: discard it.
                 if self.loading and name in _FILE_PROPERTIES:
                     return
                 self.props[name] = message.get("data")
@@ -246,6 +267,8 @@ class MpvDisplay:
         sock = self.sock
         if sock is None:
             return None
+        # Allocate a unique request id; register a reply slot [event, reply] before
+        # sending so the reader cannot deliver the reply before we wait for it.
         with self.pending_lock:
             self.request_id += 1
             request_id = self.request_id
@@ -253,6 +276,7 @@ class MpvDisplay:
             if wait:
                 self.pending[request_id] = slot
         data = (json.dumps({"command": args, "request_id": request_id}) + "\n").encode("utf-8")
+        # Serialise writes so commands from several threads are not interleaved.
         try:
             with self.send_lock:
                 sock.sendall(data)
@@ -262,6 +286,7 @@ class MpvDisplay:
             return None
         if not wait:
             return None
+        # Wait for the reply; on timeout the slot still holds None.
         slot[0].wait(timeout)
         with self.pending_lock:
             self.pending.pop(request_id, None)
@@ -298,10 +323,12 @@ class MpvDisplay:
     # Returns: None.
     # Purpose: Quit mpv and release the IPC connection.
     def stop(self) -> None:
+        # End the speed controller first (unless stop() is called from it).
         self.stop_event.set()
         if self.speed_thread is not None and self.speed_thread is not threading.current_thread():
             self.speed_thread.join(timeout=1)
         self.speed_thread = None
+        # Ask mpv to quit via IPC; kill it if it does not exit within 2 s.
         if self.process is not None:
             self.command("quit")
             try:
@@ -313,6 +340,7 @@ class MpvDisplay:
                 except Exception:
                     pass
             self.process = None
+        # Close the IPC socket; the shutdown makes the blocked reader thread return.
         sock = self.sock
         self.sock = None
         if sock is not None:
@@ -324,6 +352,7 @@ class MpvDisplay:
         if self.reader_thread is not None and self.reader_thread is not threading.current_thread():
             self.reader_thread.join(timeout=1)
         self.reader_thread = None
+        # Remove the socket file so it does not linger after mpv has gone.
         try:
             self.ipc_path.unlink()
         except FileNotFoundError:
@@ -365,6 +394,7 @@ class MpvDisplay:
     # Returns: None.
     # Purpose: Jump to an absolute position of the mpv timeline.
     def seek_absolute(self, seconds: float) -> None:
+        # The buffer reserve changes abruptly on a seek: restart the speed control.
         self.ctl_reset.set()
         self.command("seek", round(float(seconds), 3), "absolute")
 
@@ -439,13 +469,16 @@ class MpvDisplay:
         hysteresis = 0.04
         stage = -3
         smoothed: float | None = None
+        # Re-evaluate every 0.5 s until stop() sets the stop event.
         while not self.stop_event.wait(0.5):
             if not self.alive():
                 return
+            # After a seek or return to live start again slow with no history.
             if self.ctl_reset.is_set():
                 self.ctl_reset.clear()
                 stage = -3
                 smoothed = None
+            # Measure the buffered reserve ahead of playback and smooth it (EMA).
             position = self.get_position()
             end = self.get_cache_end()
             if position is not None and end is not None:
@@ -455,18 +488,23 @@ class MpvDisplay:
             cfg = self.adaptive
             if not cfg or self.paused:
                 continue
+            # Away from the live edge (timeshift) or without data: aim for normal speed.
             if not self.live or smoothed is None:
                 desired = 1.0
             else:
+                # Move the stage up or down across the reserve thresholds; the
+                # hysteresis keeps it from flapping around a single threshold.
                 ratio = smoothed / cfg.get("target", 2.0)
                 while stage < 3 and ratio >= thresholds[stage + 3] + hysteresis:
                     stage += 1
                 while stage > -3 and ratio < thresholds[stage + 2] - hysteresis:
                     stage -= 1
+                # Map the stage linearly onto the configured min..1.0..max speed range.
                 if stage < 0:
                     desired = 1.0 - (1.0 - cfg.get("min", 0.97)) * (-stage) / 3.0
                 else:
                     desired = 1.0 + (cfg.get("max", 1.03) - 1.0) * stage / 3.0
+            # Approach the desired speed by at most one step per cycle.
             new_speed = self.current_speed
             if desired > new_speed + step:
                 new_speed += step
@@ -475,6 +513,7 @@ class MpvDisplay:
             else:
                 new_speed = desired
             new_speed = round(new_speed, 3)
+            # Only send a command to mpv when the speed actually changes.
             if new_speed != self.current_speed:
                 self.current_speed = new_speed
                 self.command("set_property", "speed", new_speed)

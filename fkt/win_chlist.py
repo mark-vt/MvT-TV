@@ -35,11 +35,13 @@ class ChannelListMixin:
     def open_channel_list(self) -> None:
         if self.list_frame is not None or not self.channels:
             return
+        # Width and font size from the settings, scaled by the zoom; invalid values use defaults.
         try:
             width = zoom_px(max(50, int(self.config.get("list_width"))))
             size = max(1, round(max(6, int(self.config.get("list_font_size"))) * mvt_common.ZOOM))
         except ValueError:
             width, size = zoom_px(120), max(1, round(12 * mvt_common.ZOOM))
+        # List panel on the right edge with a scrollbar, a channel listbox and a search entry above it.
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         frame = tk.Frame(self.middle, width=width, background="#1b1b1b")
         # Packed before the video so the list keeps its width and the video shrinks.
@@ -64,6 +66,7 @@ class ChannelListMixin:
         # root bind tag where the application's keyboard shortcuts live.
         search_tags = search.bindtags()
         search.bindtags((search_tags[0], search_tags[1], search_tags[-1]))
+        # Lay out search entry, scrollbar and list, then remember the widgets for later access.
         search.pack(side="top", fill="x", padx=4, pady=(4, 2))
         scrollbar.configure(command=listbox.yview)
         scrollbar.pack(side="right", fill="y")
@@ -71,11 +74,15 @@ class ChannelListMixin:
         self.list_frame = frame
         self.channel_listbox = listbox
         self.channel_search_entry = search
+        # Start with an empty search showing all channels.
         self.channel_search_var.set("")
         self.channel_list_indices = list(range(len(self.channels)))
         self._render_channel_list()
 
         # Wait until typing pauses before applying the case-insensitive filter.
+        # Inputs: _event.
+        # Returns: None.
+        # Purpose: (Re)start the 2-second timer that applies the search text.
         def schedule_search(_event: object = None) -> None:
             if self.channel_search_after_id is not None:
                 self.root.after_cancel(self.channel_search_after_id)
@@ -83,11 +90,13 @@ class ChannelListMixin:
 
         # Inputs: delta.
         # Returns: str.
-        # Purpose: Move the selection window to the requested position.
+        # Purpose: Move the list selection by delta rows, clamped to the first/last row.
         def move(delta: int) -> str:
+            # Nothing to select while the filter matches no channel.
             if not self.channel_list_indices:
                 return "break"
             selection = listbox.curselection()
+            # Without a selection start just outside the list so the first step lands on the first/last row.
             current = selection[0] if selection else (-1 if delta > 0 else len(self.channel_list_indices))
             target = max(0, min(len(self.channel_list_indices) - 1, current + delta))
             listbox.selection_clear(0, "end")
@@ -96,6 +105,9 @@ class ChannelListMixin:
             listbox.see(target)
             return "break"
 
+        # Inputs: _event.
+        # Returns: str.
+        # Purpose: Arrow up on the first row moves the focus back into the search entry.
         def move_up_from_first(_event: object = None) -> str:
             selection = listbox.curselection()
             if selection and selection[0] == 0:
@@ -104,6 +116,9 @@ class ChannelListMixin:
                 return "break"
             return move(-1)
 
+        # Inputs: _event.
+        # Returns: str.
+        # Purpose: Arrow down in the search entry jumps to the first row of the list.
         def move_down_from_search(_event: object = None) -> str:
             if self.channel_list_indices:
                 listbox.focus_set()
@@ -117,7 +132,7 @@ class ChannelListMixin:
 
         # Inputs: _event.
         # Returns: str.
-        # Purpose: Apply the value selected in the dialog.
+        # Purpose: Watch or record the channel of the selected list row.
         def choose(_event: object = None) -> str:
             selection = listbox.curselection()
             if selection:
@@ -135,11 +150,12 @@ class ChannelListMixin:
 
         # Inputs: _event.
         # Returns: str.
-        # Purpose: Close the related window or service and release its resources.
+        # Purpose: Close the channel list (key handler that stops further event processing).
         def close(_event: object = None) -> str:
             self.close_channel_list()
             return "break"
 
+        # Keyboard and mouse bindings of the list: navigate, choose, close.
         listbox.bind("<Up>", move_up_from_first)
         listbox.bind("<Down>", lambda _event: move(1))
         listbox.bind("<Return>", choose)
@@ -147,26 +163,33 @@ class ChannelListMixin:
         listbox.bind("<Double-Button-1>", choose_clicked)
         listbox.bind("<Escape>", close)
         listbox.bind("<Button-3>", close)
+        # The configured channel-list shortcut also closes the list from inside it.
         key = self.config.get("key_channel_list").strip()
         if key:
             sequence = key if key.startswith("<") else f"<{key}>"
             listbox.bind(sequence, close)
             search.bind(sequence, close)
+            # Also bind the Shift variant, since Tk distinguishes "l" from "L".
             if key.lower() == "control-l":
                 listbox.bind("<Control-L>", close)
                 search.bind("<Control-L>", close)
         self._sync_list_selection()
+        # Search entry bindings: deferred filtering, choose, jump into the list, close.
         search.bind("<KeyRelease>", schedule_search)
         search.bind("<Return>", choose)
         search.bind("<Down>", move_down_from_search)
         search.bind("<Escape>", close)
         search.focus_set()
 
-    # Refresh the visible channel rows using the current deferred search text.
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Refresh the visible channel rows using the current deferred search text.
     def _apply_channel_search(self) -> None:
+        # Timer fired: forget its id; the list may have been closed meanwhile.
         self.channel_search_after_id = None
         if self.channel_listbox is None:
             return
+        # Keep the original channel indices of all channels whose name contains the query.
         query = self.channel_search_var.get().casefold().strip()
         self.channel_list_indices = [
             index for index, channel in enumerate(self.channels)
@@ -174,6 +197,9 @@ class ChannelListMixin:
         ]
         self._render_channel_list()
 
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Fill the listbox with the filtered channels, showing their 1-based channel numbers.
     def _render_channel_list(self) -> None:
         listbox = self.channel_listbox
         if listbox is None:
@@ -189,11 +215,13 @@ class ChannelListMixin:
     def close_channel_list(self) -> None:
         if self.list_frame is None:
             return
+        # Drop a pending deferred search and reset the search and list purpose for the next opening.
         if self.channel_search_after_id is not None:
             self.root.after_cancel(self.channel_search_after_id)
             self.channel_search_after_id = None
         self.channel_search_var.set("")
         self.list_purpose = "watch"
+        # Destroy the panel (may already be gone) and clear all references to its widgets.
         try:
             self.list_frame.destroy()
         except tk.TclError:
@@ -213,6 +241,7 @@ class ChannelListMixin:
         if listbox is None:
             return
         listbox.selection_clear(0, "end")
+        # The running channel may be filtered out by the search.
         try:
             row = self.channel_list_indices.index(self.channel_index)
         except ValueError:
@@ -227,10 +256,12 @@ class ChannelListMixin:
     def choose_list_channel(self, index: int) -> None:
         if not (0 <= index < len(self.channels)):
             return
+        # Opened via the record shortcut: record the chosen channel instead of switching to it.
         if self.list_purpose == "record":
             self.close_channel_list()
             self._start_recording(self.channels[index])
             return
+        # Watching: optionally close the list, then tune; keep the highlight if the list stays open.
         autoclose = self.config.get("list_autoclose").lower() == "true"
         if autoclose:
             self.close_channel_list()

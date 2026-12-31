@@ -44,6 +44,7 @@ class VlcDisplay:
         self.volume = max(0, min(100, int(volume)))
         self.log = log or (lambda *_args, **_kwargs: None)
         self.process: subprocess.Popen[bytes] | None = None
+        # Per-process rc port so several instances on one host do not collide.
         self.port = 42120 + (os.getpid() % 10000)
         self.sock: socket.socket | None = None
         self.lock = threading.Lock()
@@ -65,9 +66,11 @@ class VlcDisplay:
     def start(self, window_id: int, source: str, probe_s: float = 2.0,
               adaptive: dict[str, float] | None = None) -> None:
         self.stop()
+        # Reset the per-session state of a previous run.
         self.stop_event.clear()
         self.is_paused = False
         self.position = None
+        # Embedded VLC without own UI or input handling, controlled via rc over TCP.
         cmd = [self.executable, "--intf=dummy", "--extraintf=rc",
                f"--rc-host=127.0.0.1:{self.port}",
                f"--drawable-xid={window_id}", "--no-video-title-show",
@@ -79,8 +82,10 @@ class VlcDisplay:
         self.process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL)
+        # Retry connecting to the rc port for up to 5 s while VLC starts up.
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
+            # VLC exited during startup: report its exit code instead of waiting.
             if self.process.poll() is not None:
                 return_code = self.process.returncode
                 self.process = None
@@ -90,14 +95,19 @@ class VlcDisplay:
                 break
             except OSError:
                 time.sleep(0.05)
+        # No rc connection within the timeout: kill VLC and report the failure.
         if self.sock is None:
             self.stop()
             raise RuntimeError(tr("Text0137"))
         # VLC 3 has no --volume start option; set it through the rc interface.
         self.set_volume(self.volume)
+        # Background thread keeps the playback position up to date.
         self.poll_thread = threading.Thread(target=self._poll, name="MvT-TV-vlc-poll", daemon=True)
         self.poll_thread.start()
 
+    # Inputs: source.
+    # Returns: None.
+    # Purpose: Load a new input into the running VLC instance.
     def replace_source(self, source: str) -> None:
         """Replace the current playlist input without restarting VLC."""
         if not self.alive() or self.sock is None:
@@ -110,10 +120,12 @@ class VlcDisplay:
             # A get_time answer polled before this point belongs to the old input.
             self.generation += 1
             self.position = None
+            # Swap the playlist entry: stop, empty the playlist, add the new URL and play.
             try:
                 sock.sendall(f"stop\nclear\nadd {source}\nplay\n".encode())
             except OSError as exc:
                 raise RuntimeError(tr("Text0136", status=exc)) from exc
+        # "play" resumes playback; pause again if the player was paused before.
         if was_paused:
             self.command("pause")
         self.is_paused = was_paused
@@ -122,9 +134,11 @@ class VlcDisplay:
     # Returns: None.
     # Purpose: Read the playback position periodically.
     def _poll(self) -> None:
+        # Ask VLC for the position every 0.5 s until stop() sets the stop event.
         while not self.stop_event.wait(0.5):
             if not self.alive():
                 return
+            # Remember the generation so an answer about a replaced input is dropped.
             generation = self.generation
             answer = self._query("get_time")
             with self.lock:
@@ -140,6 +154,8 @@ class VlcDisplay:
             if sock is None:
                 return None
             try:
+                # Discard unread output (status lines, late answers) so the next
+                # numeric line really answers this command.
                 sock.settimeout(0.0)
                 try:
                     while sock.recv(65536):
@@ -148,6 +164,8 @@ class VlcDisplay:
                     pass
                 sock.settimeout(0.5)
                 sock.sendall((command + "\n").encode())
+                # Collect output for up to 0.5 s until a line holding only a number
+                # (optionally after the "> " prompt) appears.
                 data = b""
                 deadline = time.monotonic() + 0.5
                 while time.monotonic() < deadline:
@@ -191,6 +209,7 @@ class VlcDisplay:
     # Purpose: Quit VLC and release the control connection.
     def stop(self) -> None:
         self.stop_event.set()
+        # Ask VLC to quit via rc; kill it if it does not exit within 2 s.
         if self.process is not None:
             self.command("quit")
             try:
@@ -202,6 +221,7 @@ class VlcDisplay:
                 except Exception:
                     pass
             self.process = None
+        # Close the rc connection under the lock so no command or query uses it meanwhile.
         with self.lock:
             if self.sock is not None:
                 try:
@@ -215,6 +235,7 @@ class VlcDisplay:
     # Returns: None.
     # Purpose: Pause playback.
     def pause(self) -> None:
+        # rc "pause" toggles, so only send it when the state actually changes.
         if not self.is_paused:
             self.command("pause")
             self.is_paused = True
@@ -254,6 +275,7 @@ class VlcDisplay:
     # Returns: None.
     # Purpose: Move playback forward or backward by the given seconds.
     def seek_relative(self, seconds: float) -> None:
+        # rc has no relative seek: compute the target from the last polled position.
         position = self.get_position()
         if position is not None:
             self.seek_absolute(position + seconds)

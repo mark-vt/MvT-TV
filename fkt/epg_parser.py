@@ -60,14 +60,18 @@ class DvbSiParser:
     # Returns: None.
     # Purpose: Pass received video data to the programme-guide parser.
     def _feed(self, data: bytes) -> None:
+        # Walk whole 188-byte TS packets only; a trailing partial packet is ignored.
         usable = len(data) - (len(data) % 188)
         for pos in range(0, usable, 188):
             packet = data[pos:pos + 188]
+            # Skip packets without the 0x47 sync byte (misaligned or corrupt data).
             if packet[0] != 0x47:
                 continue
+            # Only PAT (0x00), SDT (0x11) and EIT (0x12) are of interest here.
             pid = ((packet[1] & 0x1F) << 8) | packet[2]
             if pid not in (0x00, 0x11, 0x12):
                 continue
+            # Skip the adaptation field so that offset points at the payload.
             payload_start = bool(packet[1] & 0x40)
             adaptation = (packet[3] >> 4) & 0x03
             offset = 4
@@ -75,23 +79,29 @@ class DvbSiParser:
                 if offset >= 188:
                     continue
                 offset += 1 + packet[offset]
+            # Adaptation-only packets or oversized adaptation fields carry no payload.
             if adaptation == 2 or offset >= 188:
                 continue
             payload = packet[offset:]
             if not payload:
                 continue
             buf = self.buffers.setdefault(pid, bytearray())
+            # A new section starts here: the pointer field says how many bytes
+            # still belong to the previous section before the new one begins.
             if payload_start:
                 pointer = payload[0]
                 payload = payload[1:]
                 if pointer <= len(payload):
+                    # Finish the pending section with its tail bytes, then start fresh.
                     if pointer and buf:
                         buf.extend(payload[:pointer])
                         self._consume_sections(pid, buf)
                         del buf[:]
                     payload = payload[pointer:]
                 else:
+                    # Invalid pointer field: drop the buffered data to resynchronise.
                     buf.clear()
+            # Append the payload and parse every section that is now complete.
             buf.extend(payload)
             self._consume_sections(pid, buf)
 
@@ -100,19 +110,24 @@ class DvbSiParser:
     # Returns: None.
     # Purpose: Read complete programme-guide messages and update the channel information.
     def _consume_sections(self, pid: int, buf: bytearray) -> None:
+        # Each section needs at least table_id plus the 2-byte section length header.
         while len(buf) >= 3:
+            # 0xFF is stuffing after the last section; skip it byte by byte.
             if buf[0] == 0xFF:
                 del buf[:1]
                 continue
+            # Implausible section length: drop one byte and try to resynchronise.
             length = ((buf[1] & 0x0F) << 8) | buf[2]
             total = 3 + length
             if length < 4 or total > 4096:
                 del buf[:1]
                 continue
+            # Section not complete yet; wait for more packets.
             if len(buf) < total:
                 return
             section = bytes(buf[:total])
             del buf[:total]
+            # Dispatch the complete section to the parser for its table type.
             if pid == 0x00:
                 self._parse_pat(section)
             elif pid == 0x11:
@@ -127,6 +142,7 @@ class DvbSiParser:
     def _parse_pat(self, sec: bytes) -> None:
         if len(sec) < 12 or sec[0] != 0x00:
             return
+        # Iterate the 4-byte program entries between header and CRC; program 0 is the NIT.
         for pos in range(8, len(sec) - 4 - 3, 4):
             program = (sec[pos] << 8) | sec[pos + 1]
             pmt_pid = ((sec[pos + 2] & 0x1F) << 8) | sec[pos + 3]
@@ -138,19 +154,23 @@ class DvbSiParser:
     # Returns: None.
     # Purpose: Read channel names from the service description table.
     def _parse_sdt(self, sec: bytes) -> None:
+        # Accept SDT actual (0x42) and SDT other (0x46) only.
         if len(sec) < 12 or sec[0] not in (0x42, 0x46):
             return
         loop_end = len(sec) - 4
         pos = 11
+        # Walk the service loop up to the CRC; each entry has a 5-byte header.
         while pos + 5 <= loop_end:
             service_id = (sec[pos] << 8) | sec[pos + 1]
             descriptors_len = ((sec[pos + 3] & 0x0F) << 8) | sec[pos + 4]
             dpos = pos + 5
             dend = min(loop_end, dpos + descriptors_len)
+            # Scan this service's descriptors for the service descriptor (tag 0x48).
             while dpos + 2 <= dend:
                 tag = sec[dpos]
                 length = sec[dpos + 1]
                 body = sec[dpos + 2:dpos + 2 + length]
+                # Skip the provider name to reach the service name field.
                 if tag == 0x48 and len(body) >= 2:
                     provider_len = body[1]
                     name_pos = 2 + provider_len
@@ -160,6 +180,7 @@ class DvbSiParser:
                         self.service_names[service_id] = self._decode_dvb_text(raw)
                 dpos += 2 + length
             pos = dend
+            # EPG data arrived before the name: re-emit so the UI shows the name too.
             if service_id in self.events:
                 self._emit(service_id)
 
@@ -168,6 +189,7 @@ class DvbSiParser:
     # Returns: None.
     # Purpose: Read current and upcoming programme details from the stream.
     def _parse_eit(self, sec: bytes) -> None:
+        # Accept only EIT present/following tables (actual 0x4E, other 0x4F).
         if len(sec) < 18 or sec[0] not in (0x4E, 0x4F):
             return
         service_id = (sec[3] << 8) | sec[4]
@@ -175,7 +197,9 @@ class DvbSiParser:
         pos = 14
         end = len(sec) - 4
         events: list[dict[str, object]] = []
+        # Walk the event loop up to the CRC; each event has a 12-byte header.
         while pos + 12 <= end:
+            # Decode the event header: ID, start time, duration and descriptor length.
             event_id = (sec[pos] << 8) | sec[pos + 1]
             start = self._decode_dvb_datetime(sec[pos + 2:pos + 7])
             duration = self._decode_duration(sec[pos + 7:pos + 10])
@@ -185,10 +209,12 @@ class DvbSiParser:
             title = ""
             short_description = ""
             extended_descriptions: dict[int, str] = {}
+            # Collect title and descriptions from the event's descriptors.
             while dpos + 2 <= dend:
                 tag = sec[dpos]
                 length = sec[dpos + 1]
                 body = sec[dpos + 2:dpos + 2 + length]
+                # Short event descriptor: language code, event title, short text.
                 if tag == 0x4D and len(body) >= 5:
                     name_len = body[3]
                     name_end = min(len(body), 4 + name_len)
@@ -199,6 +225,7 @@ class DvbSiParser:
                         short_description = self._decode_dvb_text(
                             body[text_len_pos + 1:text_len_pos + 1 + text_len]
                         )
+                # Extended event descriptor: optional key/value items plus free text.
                 elif tag == 0x4E and len(body) >= 6:
                     descriptor_number = body[0] >> 4
                     items_length = body[4]
@@ -211,6 +238,7 @@ class DvbSiParser:
                         items: list[str] = []
                         item_pos = 5
                         items_end = min(len(body), text_length_pos)
+                        # Read length-prefixed (description, value) item pairs as "key: value".
                         while item_pos < items_end:
                             item_description_length = body[item_pos]
                             item_pos += 1
@@ -232,6 +260,8 @@ class DvbSiParser:
                             # descriptors at arbitrary character boundaries.
                             extended_descriptions[descriptor_number] = " ".join(parts)
                 dpos += 2 + length
+            # Events without a valid start time are dropped; otherwise build the event
+            # with extended-descriptor fragments joined in descriptor-number order.
             if start is not None:
                 extended_text = "".join(
                     extended_descriptions[number]
@@ -257,6 +287,7 @@ class DvbSiParser:
             # erase the previously received "Next" event (or vice versa).
             merged = {event["id"]: event for event in self.events.get(service_id, [])}
             merged.update({event["id"]: event for event in events})
+            # Drop events that ended more than an hour ago and keep the rest sorted.
             cutoff = datetime.now().astimezone() - timedelta(hours=1)
             self.events[service_id] = sorted(
                 (event for event in merged.values() if event["end"] >= cutoff),
@@ -273,6 +304,7 @@ class DvbSiParser:
         candidates = sorted(self.events.get(service_id, []), key=lambda e: e["start"])
         current = None
         following = None
+        # Pick the event running now and the earliest event starting later.
         for event in candidates:
             start = event["start"]
             end = event["end"]
@@ -292,15 +324,19 @@ class DvbSiParser:
         if not data:
             return ""
         try:
+            # Single-byte selectors 0x01-0x0B pick an ISO 8859 table (EN 300 468 Annex A).
             selectors = {
                 0x01: "iso8859_5", 0x02: "iso8859_6", 0x03: "iso8859_7",
                 0x04: "iso8859_8", 0x05: "iso8859_9", 0x06: "iso8859_10",
                 0x07: "iso8859_11", 0x09: "iso8859_13", 0x0A: "iso8859_14",
                 0x0B: "iso8859_15",
             }
+            # The first byte selects the character table; without a selector
+            # (first byte >= 0x20) the default table is treated as Latin-1.
             selector = data[0]
             if selector in selectors:
                 text = data[1:].decode(selectors[selector], errors="replace")
+            # 0x10 is followed by a 16-bit ISO 8859 part number.
             elif selector == 0x10 and len(data) >= 3 and data[1] == 0:
                 table = data[2]
                 codec = {
@@ -323,6 +359,7 @@ class DvbSiParser:
                 text = data[1:].decode("utf-8", errors="replace")
             else:
                 text = data.decode("latin-1", errors="replace")
+            # Strip remaining control codes (e.g. DVB emphasis markers) but keep tabs/newlines.
             return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text).strip()
         except Exception:
             return data.decode("latin-1", errors="replace").strip()
@@ -335,6 +372,7 @@ class DvbSiParser:
     def _decode_dvb_datetime(data: bytes) -> datetime | None:
         if len(data) != 5 or data == b"\xff\xff\xff\xff\xff":
             return None
+        # Convert the Modified Julian Date to year/month/day (EN 300 468 Annex C).
         mjd = (data[0] << 8) | data[1]
         y = int((mjd - 15078.2) / 365.25)
         m = int((mjd - 14956.1 - int(y * 365.25)) / 30.6001)
@@ -342,6 +380,7 @@ class DvbSiParser:
         k = 1 if m in (14, 15) else 0
         year = y + k + 1900
         month = m - 1 - k * 12
+        # Time is BCD-coded UTC; non-decimal nibbles or invalid dates yield None.
         try:
             hour = int(f"{data[2] >> 4}{data[2] & 0x0F}")
             minute = int(f"{data[3] >> 4}{data[3] & 0x0F}")

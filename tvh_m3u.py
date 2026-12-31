@@ -15,17 +15,21 @@ TVH_URL = os.getenv("TVH_URL", "http://127.0.0.1:9981").rstrip("/")
 #STREAM_BASE = os.getenv("STREAM_BASE", "http://192.168.0.36").rstrip("/")
 STREAM_BASE = os.getenv("STREAM_BASE", "rtsp://192.168.0.36:554").rstrip("/")
 
+# SAT>IP frontend source number (src= parameter) of the satellite position.
 SOURCE = os.getenv("SOURCE", "1")
 
+# Playlist file to write and the HTTP timeout for TVHeadend API calls in seconds.
 OUTPUT = os.getenv("OUTPUT", "tvheadend-dvbs.m3u")
 TIMEOUT = int(os.getenv("TIMEOUT", "15"))
 
+# Log to stderr with level prefix only; all user-facing messages go through this logger.
 logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s: %(message)s",
 )
 log = logging.getLogger("tvh-m3u")
 
+# Shared HTTP session reuses the connection for the many per-service API calls.
 session = requests.Session()
 session.headers["User-Agent"] = "tvheadend-m3u-export/1.3"
 
@@ -40,6 +44,7 @@ class ExportError(Exception):
 def api(path, params=None):
     url = f"{TVH_URL}/api/{path}"
 
+    # Translate network-level failures into user-readable export errors.
     try:
         response = session.get(url, params=params, timeout=TIMEOUT)
     except requests.exceptions.ConnectionError as exc:
@@ -55,6 +60,7 @@ def api(path, params=None):
     except requests.exceptions.RequestException as exc:
         raise ExportError(f"HTTP-Anfrage fehlgeschlagen: {exc}") from exc
 
+    # Authentication rejected: the script relies on anonymous API access.
     if response.status_code in (401, 403):
         raise ExportError(
             f"TVHeadend verweigert den Zugriff auf {url} "
@@ -62,6 +68,7 @@ def api(path, params=None):
             "anonymer API-Zugriff erlaubt sein."
         )
 
+    # Any other HTTP error: include the start of the response body for diagnosis.
     if not response.ok:
         preview = response.text[:300].replace("\n", " ")
         raise ExportError(
@@ -69,6 +76,7 @@ def api(path, params=None):
             f"{response.status_code}. Antwort: {preview}"
         )
 
+    # Parse the body; HTML error pages or proxies would not yield valid JSON.
     try:
         data = response.json()
     except ValueError as exc:
@@ -78,6 +86,7 @@ def api(path, params=None):
             f"Antwortanfang: {preview}"
         ) from exc
 
+    # All used endpoints return a JSON object at the top level.
     if not isinstance(data, dict):
         raise ExportError(
             f"Unerwartetes API-Format von {url}: "
@@ -91,6 +100,7 @@ def api(path, params=None):
 # Returns: the value produced, or None if this function produces no value.
 # Purpose: Fetch a list of entries from a TVHeadend API endpoint.
 def get_entries(path):
+    # Request with a huge limit so all entries arrive in a single page.
     data = api(path, {"limit": 100000})
     entries = data.get("entries")
 
@@ -107,6 +117,7 @@ def get_entries(path):
 # Returns: the value produced, or None if this function produces no value.
 # Purpose: Return the first non-empty value found under the supplied object keys.
 def first(obj, *keys, default=None):
+    # Skip missing and empty-string values so alternative key names can be tried.
     for key in keys:
         value = obj.get(key)
         if value is not None and value != "":
@@ -158,9 +169,11 @@ def frequency_satip(value):
     """
     frequency = as_number(value)
 
+    # Missing or invalid frequency: no usable URL can be built.
     if frequency <= 0:
         return ""
 
+    # Scale Hz and kHz values down to MHz.
     if frequency >= 1_000_000:
         frequency /= 1_000_000
     elif frequency >= 1_000:
@@ -180,6 +193,7 @@ def symbolrate_satip(value):
     """Format a symbol rate as kSym/s for a SAT>IP URL."""
     symbolrate = as_number(value)
 
+    # Values in Sym/s are scaled down to kSym/s.
     if symbolrate >= 1_000:
         symbolrate /= 1_000
 
@@ -194,6 +208,7 @@ def symbolrate_satip(value):
 # Purpose: Convert TVHeadend modulation labels to the notation expected by SAT>IP.
 def normalize_modulation(value, msys):
     """Convert TVHeadend modulation names to SAT>IP notation."""
+    # Canonicalise variants like "8-PSK" or "PSK/8" to "8psk".
     modulation = enum(value)
     modulation = modulation.replace("-psk", "psk")
     modulation = modulation.replace("psk/", "")
@@ -204,6 +219,7 @@ def normalize_modulation(value, msys):
     if modulation in ("qpsk", "4psk", "4"):
         return "qpsk"
 
+    # Unknown modulation: derive the usual default from the delivery system.
     if not modulation:
         return "8psk" if msys == "dvbs2" else "qpsk"
 
@@ -226,6 +242,7 @@ def normalize_rolloff(value):
     """Convert rolloff values to the decimal notation used by SAT>IP."""
     rolloff = enum(value)
 
+    # Accept both percent-style and decimal rolloff notations.
     values = {
         "35": "0.35",
         "0.35": "0.35",
@@ -238,6 +255,7 @@ def normalize_rolloff(value):
     if rolloff in values:
         return values[rolloff]
 
+    # Automatic or missing rolloff falls back to the DVB-S default of 0.35.
     if rolloff in ("", "auto"):
         return "0.35"
 
@@ -250,6 +268,7 @@ def normalize_rolloff(value):
 def normalize_pilot(value):
     pilot = enum(value)
 
+    # Treat a missing or automatic pilot setting as enabled.
     if pilot in ("", "auto"):
         return "on"
 
@@ -261,6 +280,7 @@ def normalize_pilot(value):
 # Purpose: Fetch a service packet ID list and exclude subtitle and teletext streams.
 def get_stream_pids(service_uuid):
     """Return service packet IDs, excluding DVB subtitle streams (DVBSUB)."""
+    # A failed request only loses the stream PIDs; the channel is still exported.
     try:
         data = api("service/streams", {"uuid": service_uuid})
     except ExportError as exc:
@@ -271,6 +291,7 @@ def get_stream_pids(service_uuid):
         )
         return [], []
 
+    # Validate the response shape before iterating the streams.
     streams = data.get("streams")
     if not isinstance(streams, list):
         log.warning(
@@ -282,6 +303,7 @@ def get_stream_pids(service_uuid):
     pids = []
     removed_dvbsub = []
 
+    # Sort each stream PID into kept PIDs or removed subtitle/teletext PIDs.
     for stream in streams:
         if not isinstance(stream, dict):
             continue
@@ -289,6 +311,7 @@ def get_stream_pids(service_uuid):
         pid = stream.get("pid")
         stream_type = str(stream.get("type", "")).strip().upper()
 
+        # Skip streams without a numeric PID; only report non-empty invalid values.
         try:
             pid = int(pid)
         except (TypeError, ValueError):
@@ -321,6 +344,7 @@ def main():
     services = get_entries("mpegts/service/grid")
     muxes = get_entries("mpegts/mux/grid")
 
+    # Abort early if one of the three data sets is empty: no URL could be built.
     log.info(
         "Daten erhalten: %d Channels, %d Services, %d Muxes.",
         len(channels),
@@ -365,11 +389,13 @@ def main():
                 str(channel_uuid), []
             ).append(service)
 
+    # Collected playlist rows (number, name, URL) and the count of skipped channels.
     rows = []
     skipped = 0
 
     # Build one SAT>IP URL for each enabled channel with complete tuning information.
     for channel in channels:
+        # Basic channel data; disabled channels are not exported.
         channel_uuid = channel.get("uuid")
         name = str(first(channel, "name", "val", default="Unbenannt"))
         channel_number = as_number(first(channel, "number", default=0))
@@ -379,6 +405,7 @@ def main():
             skipped += 1
             continue
 
+        # A channel needs at least one linked service; the first one is used.
         linked_services = services_by_channel.get(str(channel_uuid), [])
 
         if not linked_services:
@@ -403,6 +430,7 @@ def main():
                 service_uuid,
             )
 
+        # Resolve the transponder (mux) of the service; without it no tuning data exists.
         mux_uuid = first(service, "multiplex_uuid", "mux_uuid")
         mux = mux_by_uuid.get(str(mux_uuid)) if mux_uuid else None
 
@@ -416,6 +444,7 @@ def main():
             skipped += 1
             continue
 
+        # Read the tuning parameters of the mux in SAT>IP notation.
         frequency = frequency_satip(first(mux, "frequency", "freq"))
         polarization = enum(
             first(mux, "polarisation", "polarization", "pol")
@@ -424,6 +453,7 @@ def main():
             first(mux, "symbolrate", "symbol_rate", "sr")
         )
 
+        # Skip channels whose mux lacks frequency, symbol rate or polarisation.
         if not frequency:
             log.warning(
                 "Channel '%s': Mux %s enthält keine brauchbare Frequenz.",
@@ -451,6 +481,7 @@ def main():
             skipped += 1
             continue
 
+        # Shorten the polarisation to the single letter used by SAT>IP.
         polarization = {
             "horizontal": "h",
             "vertical": "v",
@@ -458,6 +489,7 @@ def main():
             "right": "r",
         }.get(polarization, polarization[:1])
 
+        # Derive msys from the delivery system; default to DVB-S2 if it is ambiguous.
         delivery = enum(first(mux, "delsys", "delivery_system"))
 
         if "s2" in delivery:
@@ -473,6 +505,7 @@ def main():
             )
             msys = "dvbs2"
 
+        # Remaining tuning parameters in SAT>IP notation.
         modulation = normalize_modulation(
             first(mux, "modulation", "mtype"),
             msys,
@@ -484,6 +517,7 @@ def main():
         # Request the standard guide tables, the PMT, and discovered audio/video IDs.
         pids = {0, 17, 18}
 
+        # Add the PMT PID of the service if it is a valid number.
         pmt_pid = first(service, "pmt")
         if pmt_pid is not None:
             try:
@@ -495,6 +529,7 @@ def main():
                     pmt_pid,
                 )
 
+        # Add the elementary stream PIDs and log which subtitle/teletext PIDs were dropped.
         stream_pids, removed_dvbsub = get_stream_pids(service_uuid)
         pids.update(stream_pids)
 
@@ -514,6 +549,7 @@ def main():
                 name,
             )
 
+        # Only base PIDs: the URL still works but may lack audio/video.
         if not stream_pids:
             log.warning(
                 "Channel '%s': Keine Stream-PIDs gefunden. "
@@ -521,6 +557,7 @@ def main():
                 name,
             )
 
+        # Assemble the SAT>IP query parameters; FEC is optional and only added when known.
         params = [
             ("src", SOURCE),
             ("freq", frequency),
@@ -541,6 +578,7 @@ def main():
         query = "&".join(f"{key}={value}" for key, value in params)
         stream_url = f"{STREAM_BASE}/?{query}"
 
+        # Remember the row and log the tuning parameters used.
         rows.append((channel_number, name, stream_url))
 
         log.info(
@@ -558,6 +596,7 @@ def main():
             len(pids),
         )
 
+    # Fail if no channel produced a usable entry.
     if not rows:
         raise ExportError(
             "Es konnte kein M3U-Eintrag erzeugt werden. "
@@ -572,6 +611,7 @@ def main():
         with open(OUTPUT, "w", encoding="utf-8", newline="\n") as out:
             out.write("#EXTM3U\n")
 
+            # Per channel: #EXTINF with number and escaped name, VLC title option, stream URL.
             for channel_number, name, stream_url in rows:
                 safe_name = html.escape(name, quote=True)
                 channel_number_text = f"{channel_number:g}"
@@ -588,6 +628,7 @@ def main():
             f"Die Datei '{OUTPUT}' konnte nicht geschrieben werden: {exc}"
         ) from exc
 
+    # Final summary of written and skipped entries.
     log.info(
         "Fertig: %d Einträge nach '%s' geschrieben; "
         "%d Channels ausgelassen.",
@@ -597,6 +638,7 @@ def main():
     )
 
 
+# Map export errors and interrupts to exit codes; unexpected errors print a traceback.
 if __name__ == "__main__":
     try:
         main()

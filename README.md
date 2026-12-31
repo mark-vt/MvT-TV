@@ -26,6 +26,14 @@ TV-Player for TVHeadend, Kathrein EXIP 418 (SAT>IP) or a local DVB-S/S2 adapter 
 - `Shift-R` opens the channel list to record another channel in the background.
 - *TimeShift und weitere Aufnahme auf einem anderen Sender während einer Aufnahme*: on (default) another channel has a normal timeshift and can be recorded too; off: it is only played live with a short RAM buffer (no timeshift, no recording) to save system load.
 - Closing the program ends running recordings and waits until they are saved.
+
+## Programmed recordings
+- The button ⏲ or the key `A` opens the schedule window (scrollable horizontally and vertically). Its position and size are remembered; it is always placed completely on the screen.
+- A click on a date field opens a calendar, a click on a time field opens a time selection (hours, minutes in 5-minute steps, −/+ or arrow keys for single minutes). Values can also be typed.
+- *Pre-Rec* / *Post-Rec* (default 5 / 17 min, 0…120 min) apply to all entries: a recording starts that much earlier and ends that much later than entered, to absorb programme delays.
+- Up to 16 entries with start date, start time, end time, channel and title; weekday and length are shown automatically (an end time before the start time lies on the next day). *jede Woche* repeats the entry every week from its start date.
+- A due recording opens a further stream (or records the played channel from now on). If no stream is free, the running recording wins and the programmed one starts as soon as a stream becomes free. The title of the entry is used in the file name.
+- The schedule is stored in `MvT_TV_schedule.json` next to `MvT_TV.cfg`.
 - SAT>IP and TVHeadend use a second stream for another channel; with the DVB API a channel of the same transponder shares the tuner, another transponder needs a second adapter.
 
 ## DVB API
@@ -38,6 +46,7 @@ TV-Player for TVHeadend, Kathrein EXIP 418 (SAT>IP) or a local DVB-S/S2 adapter 
 - `inp_tuner.py`: receiver management (shared receivers, free DVB adapters)
 - `ts_filter.py`, `ts_storage.py`, `ts_stream.py`, `ts_session.py`: timeshift (programme filter and time index, RAM/disk storage, local HTTP stream, session management)
 - `rec_recorder.py`: recording state, MP4 export and the recording duration dialog
+- `rec_schedule.py`: programmed recordings (schedule window, Pre-/Post-Rec, due recordings)
 - `epg_parser.py`: DVB-SI parser (PAT/SDT/EIT)
 - `disp_mpv.py`, `disp_vlc.py`: players with identical interface
 - `win_settings.py`, `win_info.py`, `win_chlist.py`, `win_geometry.py`: settings dialog, Now & Next/programme information, channel list, window position/modes and tooltips

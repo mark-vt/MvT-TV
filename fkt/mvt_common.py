@@ -47,12 +47,14 @@ _TEXTS: dict[str, list[str]] = {}
 # Purpose: Load the texts; keys starting with "#" only group the file.
 def load_texts(path: Path | None = None) -> None:
     path = path or LANGUAGE_FILE
+    # A missing or broken file leaves the texts empty so tr() returns the raw keys.
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         print(f"[Sprache] {path} nicht lesbar: {exc}", file=sys.stderr, flush=True)
         data = {}
     _TEXTS.clear()
+    # Keep only real entries: skip "#" group headers and malformed/empty translation lists.
     _TEXTS.update({key: value for key, value in data.items()
                    if not key.startswith("#") and isinstance(value, list) and value})
 
@@ -62,6 +64,7 @@ def load_texts(path: Path | None = None) -> None:
 # Purpose: Select the language by its 1-based number (1 = Deutsch ... 4 = Français).
 def set_language(number: object) -> None:
     global LANGUAGE
+    # Non-numeric or out-of-range values fall back to German.
     try:
         index = int(str(number).strip()) - 1
     except ValueError:
@@ -78,11 +81,13 @@ def tr(key: str, /, **values: object) -> str:
     texts = _TEXTS.get(key)
     if texts is None:
         return key
+    # Use the German text (index 0) when the selected translation is missing or empty.
     text = texts[LANGUAGE] if LANGUAGE < len(texts) and texts[LANGUAGE] else texts[0]
     return text.format(**values) if values else text
 
 
 # ----- display zoom ------------------------------------------------------------
+# Allowed range of the user interface zoom factor.
 ZOOM_MIN = 0.1
 ZOOM_MAX = 3.0
 # Zoom factor of the user interface (fonts, icons, logos, list width).
@@ -95,6 +100,7 @@ _FONT_BASE: dict[str, int] = {}
 # Returns: float.
 # Purpose: Read a zoom factor and limit it to the allowed range (default 1.0).
 def parse_zoom(value: str) -> float:
+    # Accept a decimal comma as well as a decimal point.
     try:
         zoom = float(str(value).replace(",", "."))
     except ValueError:
@@ -113,6 +119,7 @@ def zoom_px(pixels: float) -> int:
 # Returns: tuple.
 # Purpose: Font description whose size follows the zoom factor (sign is kept).
 def zoom_font(family: str, size: int, *styles: str) -> tuple:
+    # Never round to 0 (Tk default size); negative sizes mean pixels instead of points.
     scaled = round(size * ZOOM) or (1 if size > 0 else -1)
     return (family, scaled, *styles)
 
@@ -125,10 +132,12 @@ def apply_zoom(root, zoom: float) -> None:
     import tkinter.font as tkfont
 
     ZOOM = max(ZOOM_MIN, min(ZOOM_MAX, float(zoom)))
+    # Rescale the named standard Tk fonts (TkDefaultFont etc.) from their unzoomed base size.
     for name in tkfont.names(root):
         if not name.startswith("Tk"):
             continue
         font = tkfont.nametofont(name, root=root)
+        # Capture the original size once so repeated zooming does not compound.
         if name not in _FONT_BASE:
             size = int(font.cget("size")) or int(font.actual("size")) or 10
             _FONT_BASE[name] = size
@@ -148,6 +157,7 @@ class StreamReceiver:
     # Returns: None.
     # Purpose: Create the object and set up the values and resources it needs.
     def __init__(self) -> None:
+        # Consumers are an immutable tuple so the receive thread can iterate without locking.
         self._consumers: tuple[Callable[[bytes], None], ...] = ()
         self._consumer_lock = threading.Lock()
         self.bytes_received = 0
@@ -174,6 +184,7 @@ class StreamReceiver:
     def _dispatch(self, data: bytes) -> None:
         self.bytes_received += len(data)
         self.ready_event.set()
+        # A failing consumer must not stop delivery to the others or kill the receive thread.
         for consumer in self._consumers:
             try:
                 consumer(data)
@@ -217,6 +228,7 @@ class ByteQueue:
         self.cond = threading.Condition()
         self.items: collections.deque[bytes] = collections.deque()
         self.size = 0
+        # Statistics: highest fill level and number of bytes rejected because the queue was full.
         self.peak = 0
         self.overflow_bytes = 0
         self.closed = False
@@ -228,6 +240,7 @@ class ByteQueue:
         with self.cond:
             if self.closed:
                 return False
+            # Reject the whole block if it would exceed the byte limit and count it as overflow.
             if self.size + len(data) > self.max_bytes:
                 self.overflow_bytes += len(data)
                 return False
@@ -242,6 +255,7 @@ class ByteQueue:
     # Purpose: Take the oldest block; None on timeout or when closed and empty.
     def get(self, timeout: float | None = None) -> bytes | None:
         with self.cond:
+            # Wait once for data; a close() or timeout wakes us with possibly nothing queued.
             if not self.items and not self.closed:
                 self.cond.wait(timeout)
             if not self.items:

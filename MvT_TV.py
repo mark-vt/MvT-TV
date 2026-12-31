@@ -45,6 +45,7 @@ from fkt.inp_tvh import open_tvh_url
 from fkt.mvt_common import dprint, tr
 from fkt.rec_recorder import (ExportJob, RecordingDurationDialog, RecordingState,
                                export_recording, export_start, recording_filename, title_at)
+from fkt.rec_schedule import ScheduleEntry, ScheduleWindow, due_recordings, load_schedule, save_schedule
 from fkt.ts_filter import PTS_HZ, PTS_WRAP, ProgramInfo
 from fkt.ts_session import SessionState, TimeShiftManager, TimeShiftSession
 from fkt.ts_storage import TimeShiftConfig, mem_available_bytes
@@ -57,6 +58,8 @@ from fkt.win_settings import SettingsDialog
 # Largest shift of a seek target to reach an I-frame (longest expected GOP).
 KEYFRAME_MAX_SHIFT = 10.0
 
+# Resolve script, invocation and symlink paths; a symlinked launcher may
+# bring its own configuration and resources.
 _SCRIPT_PATH = Path(__file__).absolute()
 _INVOCATION_PATH = Path(sys.argv[0]).absolute()
 _LINK_PATH = next(
@@ -79,6 +82,7 @@ _LINK_CFG_NAME = next(
      if (_LINK_DIR / f"{name}.cfg").is_file()),
     None,
 )
+# A link with its own .cfg uses that name and folder; otherwise the program's own.
 if _IS_LINK and _LINK_CFG_NAME:
     APP_NAME = _LINK_CFG_NAME
     RESOURCE_DIR = _LINK_DIR
@@ -87,8 +91,11 @@ else:
     RESOURCE_DIR = _TARGET_DIR
 
 CFG_FILE = RESOURCE_DIR / f"{APP_NAME}.cfg"
+# Programmed recordings (rec_schedule.py), next to the configuration file.
+SCHEDULE_FILE = RESOURCE_DIR / f"{APP_NAME}_schedule.json"
 DEFAULT_M3U = RESOURCE_DIR / f"{APP_NAME}.m3u"
 LOGO_DIR = RESOURCE_DIR / "logos"
+# Publish app name and logo folder to the shared helper module.
 mvt_common.APP_NAME = APP_NAME
 mvt_common.LOGO_DIR = LOGO_DIR
 
@@ -105,6 +112,7 @@ ASPECT_MODES = (
     ("2.39:1", "2.39", "239:100"),
 )
 
+# Default of every configuration key (stored as strings in the INI file).
 DEFAULTS = {
     "m3u_file": str(DEFAULT_M3U),
     "exip_ip": "192.168.0.36",
@@ -138,6 +146,10 @@ DEFAULTS = {
     # recording) on the watched channel, or only a short live buffer.
     "rec_parallel_timeshift": "true",
     "ffmpeg_path": "ffmpeg",
+    # Programmed recordings start this much earlier and end this much later (minutes).
+    "rec_pre_min": "5",
+    "rec_post_min": "17",
+    # Keyboard shortcuts in Tk key syntax (angle brackets optional).
     "key_start": "Return", "key_stop": "s", "key_pause": "space",
     "key_next": "n", "key_previous": "p", 
     "key_small_back": "Alt-Left",
@@ -146,9 +158,10 @@ DEFAULTS = {
     "key_big_forward": "Control-Right", 
     "key_volume_up": "Up",
     "key_volume_down": "Down", "key_record": "r", "key_fullscreen": "f",
-    "key_record_other": "Shift-R",
+    "key_record_other": "Shift-R", "key_schedule": "A",
     "key_info": "i", "key_live": "l",
     "key_aspect": "a", "key_channel_list": "Control-l",
+    # Channel list, tooltip, title refresh and mouse cursor behaviour.
     "list_width": "120", "list_font_size": "12", "list_autoclose": "true",
     "tooltip_s": "3", "title_update_s": "11",
     "cursor_timeout_s": "7",
@@ -158,6 +171,7 @@ DEFAULTS = {
     "zoom": "1.0",
     # 1 = Deutsch, 2 = English, 3 = Español, 4 = Français (see language.json).
     "language": "1",
+    # Player settings and adaptive speed that keeps a small reserve behind live.
     "ts_update_s": "13",
     "mpv_path": "mpv",
     "probe_s": "2",
@@ -169,10 +183,12 @@ DEFAULTS = {
     "volume_step": "5",
     "now_next_timeout": "4",
     "last_channel": "1",
+    # Remembered window positions and sizes.
     "window_geometry": "1100x700+100+100",
     "window_anchor": "top-right",
     "window_size": "", "window_margin": "",
     "info_geometry": "",
+    "schedule_geometry": "",
     "settings_size": "",
     "window_offset": "0,0",
 }
@@ -245,6 +261,7 @@ def parse_url_pids(url: str) -> set[int]:
         query = parse_qs(urlsplit(url).query)
     except ValueError:
         return found
+    # Collect every numeric PID from the comma-separated pids/addpids values.
     for key in ("pids", "addpids"):
         for value in query.get(key, []):
             for part in value.split(","):
@@ -281,12 +298,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(APP_NAME)
+        # Use the first icons folder (link folder, then program folder) holding the icon set.
         icon_dir = next(
             (directory / "icons" for directory in (RESOURCE_DIR, _TARGET_DIR)
              if (directory / "icons" / "icon_512.png").is_file()),
             None,
         )
         self._window_icons: list[tk.PhotoImage] = []
+        # Load all icon sizes so the window manager can pick the best one.
         if icon_dir is not None:
             for filename in ("icon__32.png", "icon__64.png", "icon_128.png",
                              "icon_256.png", "icon_512.png"):
@@ -296,6 +315,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if self._window_icons:
                 self.root.iconphoto(True, *self._window_icons)
 
+        # Load settings and determine the startup window geometry.
         self.config = Config(CFG_FILE)
         mvt_common.DEBUG_CLI = self.config.get("debug_cli").lower() == "true"
         initial_geometry = self.initial_geometry()
@@ -306,11 +326,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.intended_geometry = initial_geometry
         self.root.geometry(self.shifted_geometry(initial_geometry, self.window_offset))
         self.channels: list[Channel] = []
+        # Resume at the last watched channel (stored 1-based).
         try:
             self.channel_index = max(0, int(self.config.get("last_channel")) - 1)
         except ValueError:
             self.channel_index = 0
 
+        # Receiver pool, live/EPG stream consumers, timeshift manager and player.
         self.tuners = TunerManager(self.config)
         self.live_lease: ReceiverLease | None = None
         self.epg_consumer: ThreadedConsumer | None = None
@@ -322,6 +344,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         # Running MP4 exports (thread, job).
         self.exports: list[tuple[threading.Thread, ExportJob]] = []
         self.epg_updates: queue.Queue = queue.Queue()
+        # EPG parser and state of the now/next and programme info windows.
         self.dvb = DvbSiParser(self.on_now_next)
         self.now_next_window: tk.Toplevel | None = None
         self.now_next_after_id: str | None = None
@@ -330,6 +353,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.info_window: tk.Toplevel | None = None
         self.now_next_pending = False
 
+        # Numeric channel entry, key overlay and playback state.
         self.number_buffer = ""
         self.number_after_id: str | None = None
         self.key_overlay_after_id: str | None = None
@@ -342,6 +366,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.adaptive_cfg: dict[str, float] | None = None
         self.pause_started = 0.0
         self.stream_base_pts: float | None = None
+        # Player supervision, seek timing and once-only problem reporting.
         self.player_restarts = 0
         self.watch_after_id: str | None = None
         self.no_data_after_id: str | None = None
@@ -353,6 +378,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         # Results of finished exports (from worker threads) and their poll timer.
         self.export_results: queue.Queue = queue.Queue()
         self.export_poll_id: str | None = None
+        # Recording schedule: entries, occurrences already started (or covered
+        # by a running recording), occurrences waiting for a free stream.
+        self.schedule_entries: list[ScheduleEntry] = load_schedule(SCHEDULE_FILE)
+        self.schedule_started: set[str] = set()
+        self.schedule_waiting: set[str] = set()
+        self.schedule_window: ScheduleWindow | None = None
         # Channel list mode: "watch" tunes the channel, "record" records it.
         self.list_purpose = "watch"
 
@@ -367,11 +398,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.normal_geometry = initial_geometry
         self.title_after_id: str | None = None
         self._overlay_bound = False
+        # Restore the saved aspect ratio, clamped to the available modes.
         try:
             self.aspect_index = max(0, min(len(ASPECT_MODES) - 1, int(self.config.get("aspect"))))
         except ValueError:
             self.aspect_index = 0
 
+        # Tk variables bound to the status, channel, aspect and timeshift labels.
         self.status_var = tk.StringVar(value=tr("Text0001"))
         self.channel_var = tk.StringVar(value=tr("Text0002"))
         self.aspect_var = tk.StringVar(value=tr(ASPECT_MODES[self.aspect_index][0]))
@@ -379,23 +412,29 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.ts_after_id: str | None = None
         self.source_mode_var = tk.StringVar(value=self.config.get("source_mode"))
 
+        # Apply language and zoom, then re-translate texts created before.
         mvt_common.set_language(self.config.get("language"))
         self.live_status_text = tr("Text0003")
         self.status_var.set(tr("Text0001"))
         self.channel_var.set(tr("Text0002"))
         self.aspect_var.set(tr(ASPECT_MODES[self.aspect_index][0]))
         mvt_common.apply_zoom(self.root, mvt_common.parse_zoom(self.config.get("zoom")))
+        # Build the UI, install shortcuts, load channels and start the periodic timers.
         self.build_ui()
         self.bind_keys()
+        self.root.after(5000, self._schedule_tick)
         self.load_playlist()
         self.root.after(250, self.process_epg_updates)
         self.restart_title_timer()
         self.restart_ts_timer()
+        # Initial window mode: "0" restores the last used mode, otherwise the configured one.
         start_mode = self.config.get("view_start_mode")
         try:
             mode = int(self.config.get("last_view_mode")) if start_mode == "0" else int(start_mode)
         except ValueError:
             mode = 1
+        # Maximize/fullscreen after a short delay; a normal window instead calibrates
+        # the title bar offset.
         if mode in (2, 3):
             self.root.after(150, lambda: self.set_window_mode(mode))
         else:
@@ -421,10 +460,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.video_frame.pack(side="left", fill="both", expand=True)
         self.video_frame.pack_propagate(False)
 
+        # Control row below the video with buttons and status display.
         controls = ttk.Frame(self.root, padding=(5, 5))
         controls.pack(fill="x")
         self.controls = controls
 
+        # Button definitions: symbol, callback and ttk style.
         button_style = ttk.Style(self.root)
         self.style_scrollbars(button_style)
         self.volume_buttons: dict[str, ttk.Button] = {}
@@ -442,9 +483,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             ("█▆▃▁", lambda: self.change_volume(-self.volume_step()), "Icon.TButton"),
             ("▁▃▆█", lambda: self.change_volume(self.volume_step()), "Icon.TButton"),
             ("☰", self.toggle_channel_list, "Icon.TButton"),
+            ("⏲", self.open_schedule, "Icon.TButton"),
             ("⚙", self.open_settings, "Icon.TButton"),
         ]
 
+        # Volume buttons get image icons later (apply_zoom_to_controls), so they
+        # are created without text and remembered for that.
         for symbol, command, style_name in buttons:
             if symbol in ("█▆▃▁", "▁▃▆█"):
                 button = ttk.Button(controls, command=command, style=style_name, width=3)
@@ -483,6 +527,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Resize symbol buttons, key display and volume icons to the zoom factor.
     def apply_zoom_to_controls(self) -> None:
+        # Symbol buttons use the default font family at 1.5 times its size.
         default_font = tkfont.nametofont("TkDefaultFont")
         icon_font = (
             default_font.actual("family"),
@@ -507,6 +552,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             (self.volume_down_icon, (16, 12, 8, 4)),
             (self.volume_up_icon, (4, 8, 12, 16)),
         ):
+            # Four bars of rising or falling height, drawn as filled rectangles.
             for i, height in enumerate(heights):
                 left = round((1 + i * 5) * scale)
                 right = max(left + 1, round((4 + i * 5) * scale))
@@ -522,9 +568,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Set the appearance of the application scrollbars.
     def style_scrollbars(self, style: ttk.Style) -> None:
+        # Find the theme's trough colour (first style that defines one wins).
         trough = ""
         for name in ("Vertical.TScrollbar", "TScrollbar"):
             trough = style.lookup(name, "troughcolor") or trough
+        # Darken it to 82 %; fall back to a fixed grey if Tk cannot parse the colour.
         try:
             red, green, blue = (value / 65535 for value in self.root.winfo_rgb(trough or "#c3c3c3"))
             dark = "#%02x%02x%02x" % tuple(round(255 * c * 0.82) for c in (red, green, blue))
@@ -534,12 +582,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             style.configure(name, troughcolor=dark)
 
     # ----- tooltips -----------------------------------------------------
+    # Button symbol -> configured actions whose shortcuts appear in its tooltip.
     _BUTTON_ACTIONS = {
         "▶": ("start",), "●": ("record", "record_other"), "■": ("stop",), "Ⅱ": ("pause",),
         "P+": ("next",), "P-": ("previous",), "<<": ("big_back",),
         "<": ("small_back",), ">": ("small_forward",), ">>": ("big_forward",),
         "█▆▃▁": ("volume_down",), "▁▃▆█": ("volume_up",),
-        "☰": ("channel_list",),
+        "☰": ("channel_list",), "⏲": ("schedule",),
     }
 
     # Inputs: none.
@@ -557,10 +606,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     @staticmethod
     def format_key(sequence: str) -> str:
         names = {"Control": "Ctrl", "Return": "Enter", "space": "Space"}
+        # Split "<Control-KeyPress-x>" into its parts and drop the KeyPress marker.
         parts = sequence.strip().strip("<>").split("-")
         if parts and parts[0] == "KeyPress":
             parts = parts[1:]
         shown = []
+        # Friendly modifier names, single letters in upper case.
         for part in parts:
             if part in names:
                 shown.append(names[part])
@@ -582,6 +633,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Attach a keyboard shortcut hint to a button.
     def _add_button_tooltip(self, button: tk.Misc, symbol: str) -> None:
+        # The settings key "E" is fixed and not configurable.
         if symbol == "⚙":
             ToolTip(button, lambda: "E", self._tooltip_seconds)
             return
@@ -593,9 +645,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Connect configured keyboard shortcuts to their actions.
     def bind_keys(self) -> None:
+        # The key overlay listens to every key press; bind it only once because
+        # bind_keys runs again after the settings changed.
         if not self._overlay_bound:
             self.root.bind_all("<KeyPress>", self.show_key_overlay, add="+")
             self._overlay_bound = True
+        # Configuration action name -> callback.
         actions = {
             "start": self.start, "stop": self.stop_key, "pause": self.pause,
             "next": self.next_channel, "previous": self.previous_channel,
@@ -607,11 +662,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             "volume_down": lambda: self.change_volume(-self.volume_step()),
             "record": self.toggle_recording, "fullscreen": self.toggle_fullscreen,
             "record_other": self.choose_recording_channel,
+            "schedule": self.open_schedule,
             "info": self.toggle_program_info,
             "live": self.go_live,
             "aspect": self.cycle_aspect,
             "channel_list": self.toggle_channel_list,
         }
+        # Bind each configured key; bare names are wrapped in <...>, empty keys stay unbound.
         for action, callback in actions.items():
             key = self.config.get("key_" + action).strip()
             if key:
@@ -620,6 +677,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                     sequence,
                     lambda event, fn=callback: self.run_key_action(event, fn),
                 )
+        # The settings dialog is always reachable with e/E, independent of the configuration.
         self.root.bind(
             "<KeyPress-e>",
             lambda event: self.run_key_action(event, self.open_settings),
@@ -628,17 +686,20 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             "<KeyPress-E>",
             lambda event: self.run_key_action(event, self.open_settings),
         )
+        # With the default info key "i", accept the upper-case "I" as well.
         info_key = self.config.get("key_info").strip()
         if info_key.lower() == "i":
             self.root.bind(
                 "<KeyPress-I>",
                 lambda event: self.run_key_action(event, self.toggle_program_info),
             )
+        # Escape undoes the topmost state: number entry, popups, channel list, window mode.
         self.root.bind(
             "<Escape>",
             lambda event: self.run_key_action(event, self.on_escape),
         )
 
+        # Digit keys build a channel number for direct tuning.
         for digit in "0123456789":
             self.root.bind(
                 f"<KeyPress-{digit}>",
@@ -652,8 +713,10 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: str.
     # Purpose: Run the selected keyboard action and report whether it was handled.
     def run_key_action(self, event: tk.Event, callback: callable) -> str:
+        # Keys typed into the channel search field must not trigger shortcuts.
         if self._channel_search_has_focus():
             return "break"
+        # Paint the key now and keep it visible until the (possibly slow) action finished.
         self.show_key_overlay(event, arm_timeout=False)
         self.root.update_idletasks()
         try:
@@ -669,6 +732,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def show_key_overlay(self, event: tk.Event, arm_timeout: bool = True) -> None:
         if self._channel_search_has_focus():
             return
+        # Readable key name: single letters upper case, "space" spelled out.
         key = event.keysym or event.char or "?"
         if len(key) == 1:
             key = key.upper()
@@ -679,7 +743,9 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if arm_timeout:
             self.arm_key_overlay_timeout()
 
-    # Return whether typing currently belongs to the sender search field.
+    # Inputs: none.
+    # Returns: bool.
+    # Purpose: Return whether typing currently belongs to the channel search field.
     def _channel_search_has_focus(self) -> bool:
         return (
             self.channel_search_entry is not None
@@ -708,6 +774,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def load_playlist(self) -> None:
         self.channels.clear()
         playlist_url = ""
+        # TVHeadend: download the playlist from the server (with optional login).
         if self.config.get("source_mode").lower() == "tvheadend":
             host = self.config.get("tvh_ip").strip()
             if ":" in host and not host.startswith("["):
@@ -727,6 +794,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 self.status_var.set(tr("Text0020", error=exc))
                 return
         else:
+            # Local M3U file; a relative path is resolved against the resource folder.
             filename = Path(self.config.get("m3u_file")).expanduser()
             if not filename.is_absolute():
                 filename = RESOURCE_DIR / filename.name
@@ -744,6 +812,8 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 self.status_var.set(tr("Text0021", error=exc))
                 return
 
+        # Parse the M3U: #EXTINF supplies the name for the following URL line,
+        # other directives are ignored.
         pending_name = tr("Text0022")
 
         for line in lines:
@@ -757,6 +827,8 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 continue
             if line.startswith("#"):
                 continue
+            # Stream URL: resolve relative TVHeadend URLs against the playlist URL and
+            # reset the name for the next entry.
             if line.lower().startswith(("rtsp://", "http://", "https://")):
                 stream_url = urljoin(playlist_url, line) if playlist_url else line
                 self.channels.append(Channel(pending_name, stream_url))
@@ -775,6 +847,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.config.save()
         self.load_playlist()
         self.channel_index = 0
+        # Continue playback with the first channel of the new source.
         if was_running and self.channels:
             self.start_channel(0)
 
@@ -806,12 +879,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Start the relevant player, server, timer, or application action.
     def start(self) -> None:
+        # Already playing: resume from pause or return to live, never restart the session.
         if self.running and self.mpv is not None:
             if self.paused:
                 self.pause()
             elif self._behind_live():
                 self.go_live()
             return
+        # Try to (re)load the playlist; without channels show a source-specific error.
         if not self.channels:
             self.load_playlist()
         if not self.channels:
@@ -839,6 +914,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.running = False
         self.paused = False
         self.view_mode = "live"
+        # Cancel the playback watch, no-data and buffer status timers.
         for attribute in ("watch_after_id", "no_data_after_id", "buffer_status_after_id"):
             after_id = getattr(self, attribute)
             if after_id is not None:
@@ -847,6 +923,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 except tk.TclError:
                     pass
                 setattr(self, attribute, None)
+        # Close the EPG popups of the old channel.
         self.now_next_pending = False
         self.close_now_next()
         self.close_program_info()
@@ -857,6 +934,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.mpv = None
         session, self.session = self.session, None
         self.live_lease = None
+        # Detach the EPG consumer from the old receiver and stop its thread.
         if self.epg_consumer:
             if session is not None and session.lease is not None:
                 session.lease.remove_consumer(self.epg_consumer.feed)
@@ -867,12 +945,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.dvb.reset()
         for channel in self.channels:
             channel.service_id = None
+        # Discard EPG updates still queued for the old channel.
         while True:
             try:
                 self.epg_updates.get_nowait()
             except queue.Empty:
                 break
 
+        # A recording session moves to the background; any other session is ended.
         if session is not None:
             if session.recording is not None:
                 self.background.append(session)
@@ -880,11 +960,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 # RAM is freed at once; the disk file is deleted in the
                 # background unless the application is closing.
                 self._dispose_session(session, wait_cleanup)
+        # Reset playback position and problem reporting for the next channel.
         self.stream_base_pts = None
         self.reported_problems.clear()
         self.last_received = -1
         self.reported_cc_errors = 0
 
+        # Status "stopped", noting recordings that still run in the background.
         self.status_var.set(tr("Text0004") + (tr("Text0005") if self._recording_sessions() else ""))
         self.update_title()
         self.ts_var.set("")
@@ -919,6 +1001,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             # Only a short live buffer in RAM: no timeshift while recording.
             return TimeShiftConfig(ram_only=True, disk_limit=64 * 1024 ** 2,
                                    disk_path=directory / f"{APP_NAME}-timeshift.ts"), tr("Text0085")
+        # Optional RAM phase: size from the settings, capped below.
         ram_bytes = 0
         note = ""
         if self.config.get("timeshift_ram_phase").lower() == "true":
@@ -945,6 +1028,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: bool.
     # Purpose: Wait until PAT, PMT and the first data of the programme are stored.
     def _wait_session_ready(self, session: TimeShiftSession, timeout: float) -> bool:
+        # Poll until the session is playable, the receiver fails or the timeout expires.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             # The player time origin is taken from an indexed keyframe. If
@@ -964,6 +1048,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: str.
     # Purpose: Explain why no playable data was received.
     def _no_data_message(self, session: TimeShiftSession) -> str:
+        # Base message depends on the input source.
         source_mode = self.config.get("source_mode").lower()
         if source_mode == "tvheadend":
             message = tr("Text0030")
@@ -971,6 +1056,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             message = tr("Text0031")
         else:
             message = tr("Text0032")
+        # Append receiver state and TS filter statistics (PAT/PMT seen, packets) for diagnosis.
         details = []
         if session.lease is not None:
             details.append(session.lease.receiver.describe())
@@ -990,9 +1076,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Purpose: Start a session for a channel and wait until it holds playable data.
     def _open_session(self, channel: Channel, index: int,
                       limited: bool = False) -> tuple[TimeShiftSession, str]:
+        # Create the timeshift manager lazily on first use.
         if self.timeshift is None:
             self.timeshift = TimeShiftManager()
         ts_config, note = self._timeshift_config(limited)
+        # PIDs found later in the PMT are added to the receiver; the holder lets the
+        # callback reach the lease that is only acquired afterwards.
         lease_holder: list[ReceiverLease] = []
         session = self.timeshift.start_session(
             channel.name, ProgramInfo(set(channel.pids), channel.service_id), ts_config,
@@ -1000,6 +1089,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         )
         session.channel_index = index
         session.timeshift_enabled = not limited
+        # Acquire a receiver and wait for playable data; on failure end the session again.
         try:
             session.lease = self.tuners.acquire(channel, [session.feed])
             lease_holder.append(session.lease)
@@ -1026,17 +1116,21 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             # Same channel: keep the session and its timeshift buffer.
             self._sync_list_selection()
             return
+        # Keep a running player, and note a recording here and a background session of the target.
         t_switch = time.monotonic()
         preserve = self.mpv is not None and self.mpv.alive()
         recording_here = self.session is not None and self.session.recording is not None
         waiting = next((s for s in self.background if self._session_is(s, index)), None)
 
         try:
+            # Fail early if the configured player program is missing.
             player_kind = self.config.get("player").lower()
             player_path = self.config.get("vlc_path" if player_kind == "vlc" else "mpv_path")
             if shutil.which(player_path) is None and not Path(player_path).exists():
                 raise RuntimeError(tr("Text0026", player=player_kind, path=player_path))
 
+            # Resume the target's background session, open a second stream so the current
+            # recording goes on, or simply switch to a new session.
             if waiting is not None:
                 self.stop(preserve_player=preserve)
                 self.background.remove(waiting)
@@ -1058,6 +1152,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self._play_session(session, storage_note, t_switch)
         except Exception as exc:
             self.stop()
+            # Show the failure with a source-specific title.
             titles = {"tvheadend": "Text0027", "dvbapi": "Text0028"}
             title = tr(titles.get(self.config.get("source_mode").lower(), "Text0029"))
             messagebox.showerror(title, str(exc), parent=self.root)
@@ -1077,6 +1172,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         index = session.channel_index
         channel = self.channels[index]
         player_kind = self.config.get("player").lower()
+        # Make the session the played one and feed its stream to the EPG parser.
         self.session = session
         self.live_lease = session.lease
         self.epg_consumer = ThreadedConsumer(self.dvb.feed, "MvT-TV-EPG")
@@ -1097,11 +1193,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 adaptive_cfg["cap"] = max(10.0, adaptive_cfg["target"] + 6.0)
             except ValueError:
                 adaptive_cfg = None
+        # Start (or reuse) the player at the live edge.
         self.adaptive_cfg = adaptive_cfg
         self.player_restarts = 0
         self._start_player()
 
         dprint(f"[Start] Player gestartet nach {time.monotonic() - t_switch:.1f} s", flush=True)
+        # Remember the channel and update the labels and status.
         self.channel_index = index
         self.config.set("last_channel", str(index + 1))
         self.channel_var.set(
@@ -1110,11 +1208,13 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.live_status_text = tr("Text0003") + storage_note
         self.status_var.set(self.live_status_text)
         dprint(f"[{APP_NAME}] channel {index + 1}: {channel.name}", flush=True)
+        # Mark playback active and refresh title and timeshift figures.
         self.running = True
         self.view_mode = "live"
         self.paused = False
         self.update_title()
         self.update_ts_info()
+        # Debug mode: log a service diagnosis once the stream has settled.
         if mvt_common.DEBUG_CLI:
             self.root.after(12000, lambda i=index: self._diagnose_service(i))
         self.apply_aspect_soon()
@@ -1122,6 +1222,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if self.title_interval() > 0:
             # EPG data usually arrives a few seconds after tuning.
             self.root.after(4000, self.update_title)
+        # Start supervision and buffer status timers; show now/next shortly after tuning.
         self.watch_after_id = self.root.after(1000, self._playback_watch)
         if adaptive_cfg:
             self.buffer_status_after_id = self.root.after(1000, self._update_buffer_status)
@@ -1136,6 +1237,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         assert self.timeshift is not None and self.session is not None
         player_kind = self.config.get("player").lower()
         player_path = self.config.get("vlc_path" if player_kind == "vlc" else "mpv_path")
+        # Start at the keyframe one live margin behind the newest indexed keyframe.
         index = self.session.index
         latest = index.last_keyframe() if index is not None else None
         start = (
@@ -1148,6 +1250,8 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         start = start or latest or (index.first_keyframe() if index is not None else None) or (0.0, 0)
         source = self.timeshift.stream_url(self.session, start[1])
         self.stream_base_pts = start[0]
+        # A running player only switches its source; otherwise create a new player of
+        # the configured kind embedded in the video frame.
         if self.mpv is not None and self.mpv.alive():
             self.mpv.replace_source(source)
             self.mpv.resume()
@@ -1178,6 +1282,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.buffer_status_after_id = None
         if not self.running or not isinstance(self.mpv, MpvDisplay) or not self.mpv.adaptive:
             return
+        # Only at live, and only while the status line shows the live text (no message).
         if (not self.paused and self.view_mode == "live" and self.mpv.buffer_ahead is not None
                 and self.status_var.get().startswith(self.live_status_text)):
             self.status_var.set(tr(
@@ -1186,8 +1291,6 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             ))
         self.buffer_status_after_id = self.root.after(1000, self._update_buffer_status)
 
-    # Toggle pause/play in mpv without stopping the SAT>IP receiver.
-    # Warn if the receiver delivers no data at all after the channel change.
     # ----- playback position relative to the live edge ----------------------
     # Inputs: none.
     # Returns: float.
@@ -1239,12 +1342,15 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         session = self.session
         if session is None or session.index is None:
             return None
+        # Drop index entries whose data the storage has already released.
         index = session.index
         if session.storage is not None:
             index.prune(session.storage.snapshot().valid_start)
         last = index.last()
         if last is None:
             return None
+        # Newest packet PTS, unwrapped relative to the newest keyframe; without a PTS
+        # fall back to that keyframe.
         latest_keyframe = index.last_keyframe()
         if last.pts is None:
             return None if latest_keyframe is None else latest_keyframe[0]
@@ -1252,6 +1358,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if latest_keyframe is not None:
             wrap_seconds = PTS_WRAP / PTS_HZ
             pts += round((latest_keyframe[0] - pts) / wrap_seconds) * wrap_seconds
+        # Extrapolate by the time since that packet arrived (at most 1 s).
         return pts + min(1.0, max(0.0, time.time() - last.wall))
 
     # Inputs: none.
@@ -1276,9 +1383,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return None
         if session.storage is not None:
             session.index.prune(session.storage.snapshot().valid_start)
+        # Prefer the keyframe at/before the target; a forward seek must land after
+        # the current position.
         keyframe = session.index.keyframe_entry(target)
         if keyframe is None or (not_before is not None and keyframe[0] <= not_before):
             keyframe = session.index.keyframe_entry(target, after=True)
+        # No keyframe close enough to the target: do not seek.
         if keyframe is None or abs(keyframe[0] - target) > KEYFRAME_MAX_SHIFT:
             return None
         dprint(f"[Seek] Ziel {target:.3f} s -> I-Frame {keyframe[0]:.3f} s", flush=True)
@@ -1290,6 +1400,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def _set_stream_position(self, keyframe: tuple[float, int]) -> bool:
         if self.mpv is None or self.timeshift is None:
             return False
+        # Reopen the loopback stream at the keyframe's byte offset.
         try:
             source = self.timeshift.stream_url(self.session, keyframe[1])
             self.mpv.replace_source(source)
@@ -1334,6 +1445,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Purpose: Restart the player or end playback after repeated failures.
     def _restart_player(self) -> None:
         self.player_restarts += 1
+        # Give up after three restarts instead of looping forever.
         if self.player_restarts > 3:
             self.stop()
             self.status_var.set(tr("Text0045"))
@@ -1358,13 +1470,16 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.watch_after_id = None
         if not self.running:
             return
+        # Update the session state from its storage.
         session = self.session
         if session is not None:
             session.refresh()
+        # The loopback stream server died: playback cannot continue.
         if self.timeshift is not None and not self.timeshift.stream.is_alive:
             self.stop()
             self.status_var.set(tr("Text0047"))
             return
+        # Restart a crashed player; otherwise derive live/timeshift mode from the lag.
         if self.mpv is not None and not self.mpv.alive():
             self._restart_player()
             if not self.running:
@@ -1372,6 +1487,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         elif self.mpv is not None:
             lag = self._lag()
             behind = lag is not None and lag > self._live_threshold()
+            # Update the status on live/timeshift transitions; adaptive speed only at live.
             if not self.paused:
                 if behind:
                     self.view_mode = "timeshift"
@@ -1389,6 +1505,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     def _report_problems(self) -> None:
         messages = []
         session = self.session
+        # Storage errors/warnings and continuity errors of the played session.
         if session is not None and session.storage is not None:
             state = session.storage.state
             if state.error:
@@ -1402,6 +1519,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 if ts_filter.cc_errors != self.reported_cc_errors:
                     self.reported_cc_errors = ts_filter.cc_errors
                     dprint(f"[TS-Filter] Continuity-Counter-Fehler: {ts_filter.cc_errors}", flush=True)
+        # No new bytes from the receiver for over 8 s: report a stalled source.
         lease = self.live_lease
         if lease is not None:
             received = lease.receiver.bytes_received
@@ -1410,9 +1528,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                 self.last_received, self.last_received_at = received, now
             elif now - self.last_received_at > 8.0:
                 messages.append(tr("Text0051"))
+        # Storage errors of background (recording) sessions.
         for other in self.background:
             if other.storage is not None and other.storage.state.error:
                 messages.append(tr("Text0048", error=other.storage.state.error))
+        # Show each message only once per channel.
         for message in messages:
             if message not in self.reported_problems:
                 self.reported_problems.add(message)
@@ -1431,6 +1551,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             if self._ask_recording_stop(session):
                 self.go_live()
             return
+        # Paused or behind live: this press only returns to live.
         if self.running and (self.paused or self._behind_live()):
             self.go_live()
             return
@@ -1443,9 +1564,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if not self.mpv or not self.running:
             return
         live, position = self._live_position(), self._playback_position()
+        # Resume first so playback continues at the live edge.
         if self.paused:
             self.mpv.resume()
             self.paused = False
+        # Reopen the stream only if playback is noticeably behind the live margin.
         if live is not None and position is not None and live - position > self._live_margin() + 1.0:
             target = self._keyframe_target(live - self._live_margin(), position)
             if target is not None:
@@ -1473,6 +1596,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if not self.mpv or not self.running or not self._timeshift_allowed():
             return
         self.paused = self.mpv.toggle_pause()
+        # Paused: leave live mode; on resume the lag decides between live and timeshift.
         if self.paused:
             self.pause_started = time.time()
             self.mpv.set_live(False)
@@ -1497,9 +1621,11 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if not self.running or session is None or not self.channels:
             self.status_var.set(tr("Text0060"))
             return
+        # Already recording: ask for the remaining duration instead.
         if session.recording is not None:
             self._ask_recording_duration(session)
             return
+        # A short live buffer (parallel recording) cannot be recorded.
         if not session.timeshift_enabled:
             self.status_var.set(tr("Text0088"))
             return
@@ -1522,15 +1648,18 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     #          recorded in a background session that is not played.
     def _start_recording(self, channel: Channel) -> None:
         index = self.channels.index(channel)
+        # The played channel: record it via REC unless it already records.
         if self.running and self.session is not None and index == self.channel_index:
             if self.session.recording is None:
                 self.toggle_recording()
             else:
                 self.status_var.set(tr("Text0061"))
             return
+        # Already recorded in a background session.
         if any(self._session_is(session, index) for session in self.background):
             self.status_var.set(tr("Text0061"))
             return
+        # Open a separate background session for the other channel and record it.
         try:
             session, _note = self._open_session(channel, index)
         except Exception as exc:
@@ -1560,6 +1689,8 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: list[dict].
     # Purpose: Known EPG events of the session's programme.
     def _epg_events(self, session: TimeShiftSession) -> list[dict]:
+        # The played session looks up its service ID; a background session uses the
+        # ID cached on its channel.
         if session is self.session:
             service_id = self.find_service_id()
         elif self._session_is(session, session.channel_index):
@@ -1570,16 +1701,21 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             return []
         return list(self.dvb.events.get(service_id, []))
 
-    # Inputs: session.
+    # Inputs: session, title, from_now.
     # Returns: None.
-    # Purpose: Keep the session's history from now on as a recording.
-    def _begin_recording(self, session: TimeShiftSession) -> None:
+    # Purpose: Keep the session's history as a recording: the whole timeshift
+    #          (REC key) or only from now on (programmed recording).
+    def _begin_recording(self, session: TimeShiftSession, title: str | None = None,
+                         from_now: bool = False) -> None:
         assert session.storage is not None
-        start = session.storage.snapshot().valid_start
+        snapshot = session.storage.snapshot()
+        start = snapshot.write_position if from_now else snapshot.valid_start
         # Beyond the maximum size the oldest recorded part is dropped.
         session.storage.set_retention(self._recording_bytes())
+        # Attach the recording state together with the EPG events known so far.
         name = session.channel_id
-        session.recording = RecordingState(name, start, datetime.now(), self._epg_events(session))
+        session.recording = RecordingState(name, start, datetime.now(), self._epg_events(session),
+                                           title=title)
         dprint(f"[Aufnahme] Start {name} ab Byte {start}", flush=True)
         self.reported_problems.clear()
         self.status_var.set(tr("Text0065", channel=name))
@@ -1592,10 +1728,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         recording = session.recording
         if recording is None:
             return
+        # Modal dialog; ignore it if cancelled or the recording ended meanwhile.
         dialog = RecordingDurationDialog(self.root, recording.channel_name, recording.stop_at)
         self.root.wait_window(dialog)
         if session.recording is not recording or dialog.result is None:
             return
+        # Replace any previous end: "clear" removes it, minutes schedule a new end.
         self._cancel_recording_timer(recording)
         if dialog.result == "clear":
             self.status_var.set(tr("Text0066"))
@@ -1627,6 +1765,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         if not messagebox.askyesno(tr("Text0073"), tr("Text0074", channel=recording.channel_name),
                                    parent=self.root):
             return False
+        # The recording may have ended while the dialog was open.
         if session.recording is recording:
             self._finish_recording(session)
         return True
@@ -1641,23 +1780,30 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         recording = session.recording
         if recording is None or session.storage is None:
             return
+        # Detach the recording; the session continues as a normal timeshift.
         self._cancel_recording_timer(recording)
         session.recording = None
         storage = session.storage
         state = storage.snapshot()
+        # Export from the keyframe at or before the oldest recorded data still held; pin
+        # it against release and restore the normal timeshift limit.
         start, wall = export_start(session.index, max(recording.start_position, state.valid_start))
         storage.set_pin(start)
         storage.set_retention(self._timeshift_bytes())
+        # Name the file after the programme at the export start (fallback: recording start).
         events = recording.events + (self._epg_events(session) if session is self.session else [])
         when = wall or recording.started_at
-        title = title_at(events, when) or title_at(events, recording.started_at)
+        title = recording.title or title_at(events, when) or title_at(events, recording.started_at)
         directory = Path(self.config.get("recording_directory")).expanduser()
         job = ExportJob(storage, start, state.write_position,
                         recording_filename(directory, when, recording.channel_name, title),
                         self.config.get("ffmpeg_path") or "ffmpeg")
+        # Count the export; a background session is released but its data stays until
+        # the export has finished.
         session.exports += 1
         if session is not self.session:
             self._dispose_session(session)
+        # Write the MP4 in a worker thread; the Tk thread polls for its result.
         thread = threading.Thread(target=self._run_export, args=(job, session),
                                   name="MvT-TV-Export", daemon=True)
         self.exports.append((thread, job))
@@ -1684,6 +1830,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Purpose: Handle finished exports in the Tk thread.
     def _poll_exports(self) -> None:
         self.export_poll_id = None
+        # Handle all results queued by the workers; keep polling while exports run.
         while True:
             try:
                 session, job, path, error = self.export_results.get_nowait()
@@ -1700,12 +1847,15 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                      path: Path | None, error: Exception | None) -> None:
         self.exports = [(thread, other) for thread, other in self.exports if other is not job]
         session.exports = max(0, session.exports - 1)
+        # Last export of this session: unpin its data and stop the session if it is
+        # neither played nor recording any more.
         if session.exports == 0:
             if session.storage is not None:
                 session.storage.set_pin(None)
             if (session is not self.session and session not in self.background
                     and self.timeshift is not None):
                 self.timeshift.stop_session(session)
+        # Report the outcome to the user.
         if error is not None:
             dprint(f"[Aufnahme] Export fehlgeschlagen: {error}", flush=True)
             messagebox.showerror(tr("Text0064"), tr("Text0093", file=job.filename.name, error=error),
@@ -1713,6 +1863,120 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         elif path is not None:
             dprint(f"[Aufnahme] gespeichert: {path}", flush=True)
             self.status_var.set(tr("Text0092", file=path.name))
+
+    # ----- programmed recordings (rec_schedule.py) -------------------------
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Open the window for programming recordings.
+    def open_schedule(self) -> None:
+        # Only one schedule window: raise an existing one.
+        if self.schedule_window is not None and self.schedule_window.winfo_exists():
+            self.schedule_window.lift()
+            self.schedule_window.focus_set()
+            return
+        if not self.channels:
+            self.load_playlist()
+        self.schedule_window = ScheduleWindow(
+            self.root, self.schedule_entries, self._schedule_margin("rec_pre_min"),
+            self._schedule_margin("rec_post_min"), [channel.name for channel in self.channels],
+            self._save_schedule, geometry=self.config.get("schedule_geometry"),
+            on_geometry=self._save_schedule_geometry)
+
+    # Inputs: geometry.
+    # Returns: None.
+    # Purpose: Remember position and size of the schedule window.
+    def _save_schedule_geometry(self, geometry: str) -> None:
+        self.config.set("schedule_geometry", geometry)
+        self.config.save()
+
+    # Inputs: key.
+    # Returns: int.
+    # Purpose: Pre-/Post-Rec minutes from the settings.
+    def _schedule_margin(self, key: str) -> int:
+        try:
+            return max(0, min(120, int(self.config.get(key))))
+        except ValueError:
+            return int(DEFAULTS[key])
+
+    # Inputs: entries, pre, post.
+    # Returns: None.
+    # Purpose: Store the schedule edited in the window and check it at once.
+    def _save_schedule(self, entries: list[ScheduleEntry], pre: int, post: int) -> None:
+        self.schedule_entries = entries
+        self.config.set("rec_pre_min", str(pre))
+        self.config.set("rec_post_min", str(post))
+        self.config.save()
+        # Persist the entries; a write error is shown, the schedule stays active anyway.
+        try:
+            save_schedule(SCHEDULE_FILE, entries)
+        except OSError as exc:
+            messagebox.showerror(tr("Text0600"), str(exc), parent=self.root)
+        self.status_var.set(tr("Text0619", count=len(entries)))
+        self._schedule_tick(reschedule=False)
+
+    # Runs every 10 s. A due recording that finds no free stream waits until
+    # one is free; a running recording is never interrupted for it.
+    # Inputs: reschedule.
+    # Returns: None.
+    # Purpose: Start programmed recordings whose time has come.
+    def _schedule_tick(self, reschedule: bool = True) -> None:
+        try:
+            # Occurrences due now including pre/post margins; start those not started yet.
+            now = datetime.now()
+            due = due_recordings(self.schedule_entries, now,
+                                 timedelta(minutes=self._schedule_margin("rec_pre_min")),
+                                 timedelta(minutes=self._schedule_margin("rec_post_min")))
+            for key, entry, _start, end in due:
+                if key not in self.schedule_started:
+                    self._start_scheduled(key, entry, end)
+            # Forget waiting occurrences that are no longer due.
+            due_keys = {key for key, *_rest in due}
+            self.schedule_waiting &= due_keys
+        finally:
+            # Keep the 10 s timer running even if a check failed.
+            if reschedule:
+                self.root.after(10_000, self._schedule_tick)
+
+    # Inputs: key, entry, end.
+    # Returns: None.
+    # Purpose: Start one programmed recording (played or background session).
+    def _start_scheduled(self, key: str, entry: ScheduleEntry, end: datetime) -> None:
+        # Find the channel by name; an unknown one is marked handled so the error appears once.
+        index = next((i for i, channel in enumerate(self.channels) if channel.name == entry.channel), None)
+        if index is None:
+            self.schedule_started.add(key)
+            self.status_var.set(tr("Text0620", channel=entry.channel))
+            return
+        # Reuse a session of that channel that records or has a full timeshift.
+        sessions = ([self.session] if self.session is not None else []) + self.background
+        session = next((s for s in sessions if self._session_is(s, index)
+                        and (s.recording is not None or s.timeshift_enabled)), None)
+        if session is not None and session.recording is not None:
+            # Already recorded (e.g. by hand): that recording covers it.
+            self.schedule_started.add(key)
+            return
+        # Otherwise open a background session; without a free stream retry next tick.
+        if session is None:
+            try:
+                session, _note = self._open_session(self.channels[index], index)
+            except Exception as exc:
+                if key not in self.schedule_waiting:
+                    self.schedule_waiting.add(key)
+                    dprint(f"[Planung] {entry.channel}: kein freier Stream ({exc})", flush=True)
+                    self.status_var.set(tr("Text0618", title=entry.title or entry.channel))
+                return
+            self.background.append(session)
+        # Record from now on and stop automatically at the scheduled end.
+        self.schedule_started.add(key)
+        self.schedule_waiting.discard(key)
+        self._begin_recording(session, title=entry.title or None, from_now=True)
+        recording = session.recording
+        recording.stop_at = end
+        recording.stop_after_id = self.root.after(
+            max(0, int((end - datetime.now()).total_seconds() * 1000)),
+            lambda: self._finish_recording(session))
+        dprint(f"[Planung] Start {entry.channel} „{entry.title}“ bis {end:%H:%M}", flush=True)
+        self.update_ts_info()
 
     # Tune the next channel, wrapping from the end to the beginning.
     # Inputs: none.
@@ -1745,6 +2009,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         position = self._playback_position()
         if position is None:
             return
+        # Forward to or past the live margin: go live instead.
         live = self._live_position()
         target = position + seconds
         if seconds > 0 and (live is None or target >= live - self._live_margin()):
@@ -1753,10 +2018,12 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             else:
                 self.go_live()
             return
+        # Before the oldest stored data: clamp the target to it.
         oldest = self._oldest_position()
         at_start = target < (oldest if oldest is not None else 0.0)
         if at_start:
             target = oldest if oldest is not None else 0.0
+        # Seek to a nearby keyframe; forward seeks must land after the current position.
         keyframe = self._keyframe_target(target, position if seconds > 0 else None)
         if keyframe is None:
             return
@@ -1767,6 +2034,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.paused = False
         if not self._set_stream_position(keyframe):
             return
+        # Switch to timeshift mode if clearly behind live and show the distance.
         lag = None if live is None else max(0.0, live - keyframe[0])
         if lag is not None and lag > self._live_threshold():
             self.view_mode = "timeshift"
@@ -1792,12 +2060,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Add a digit to the channel number being entered.
     def number_digit(self, digit: str) -> None:
+        # Start over once four digits were entered.
         max_digits = 4
         if len(self.number_buffer) >= max_digits:
             self.number_buffer = ""
 
         self.number_buffer += digit
 
+        # Restart the timeout so the number runs after the last digit.
         if self.number_after_id is not None:
             self.root.after_cancel(self.number_after_id)
 
@@ -1824,6 +2094,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         finally:
             self.number_buffer = ""
 
+        # Tune a valid channel number, otherwise report it.
         if 1 <= number <= len(self.channels):
             self.start_channel(number - 1)
         else:
@@ -1848,6 +2119,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         previous_source = self.config.get("source_mode")
         dialog = SettingsDialog(self.root, self.config)
         self.root.wait_window(dialog)
+        # Saved: reload and apply debug, language, zoom, timers and key bindings.
         if dialog.result:
             self.config.load()
             mvt_common.DEBUG_CLI = self.config.get("debug_cli").lower() == "true"
@@ -1855,6 +2127,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.aspect_var.set(tr(ASPECT_MODES[self.aspect_index][0]))
             if not self.running:
                 self.channel_var.set(tr("Text0002"))
+            # Zoom changed: close the popups (rebuilt at the new size) and rescale the controls.
             zoom = mvt_common.parse_zoom(self.config.get("zoom"))
             if zoom != mvt_common.ZOOM:
                 self.close_now_next()
@@ -1865,6 +2138,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.restart_title_timer()
             self.restart_ts_timer()
             self.bind_keys()
+            # A new source needs a stop and reload; otherwise just reload the playlist.
             if self.config.get("source_mode") != previous_source:
                 self.source_mode_var.set(self.config.get("source_mode"))
                 self.change_source_mode()
@@ -1889,6 +2163,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         service_id = self.find_service_id()
         if service_id is None:
             return None
+        # Title of the EPG event running at this moment.
         now = datetime.now().astimezone()
         for event in list(self.dvb.events.get(service_id, [])):
             if event["start"] <= now < event["end"]:
@@ -1900,6 +2175,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Purpose: Refresh the main window title with the channel and programme.
     def update_title(self) -> None:
         title = APP_NAME
+        # While playing: add channel number, name and the current programme.
         if self.running and 0 <= self.channel_index < len(self.channels):
             channel = self.channels[self.channel_index]
             title = f"{APP_NAME} - {self.channel_index + 1}: {channel.name}"
@@ -1923,6 +2199,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Restart the timer that refreshes the window title.
     def restart_title_timer(self) -> None:
+        # Cancel the pending update and restart with the current interval.
         if self.title_after_id is not None:
             try:
                 self.root.after_cancel(self.title_after_id)
@@ -1981,14 +2258,17 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
             self.ts_var.set("")
             return
         session.refresh()
+        # Available history: time span between oldest and newest index entry.
         first, last = session.index.first(), session.index.last()
         available = (last.time - first.time) if first and last else 0.0
+        # Storage phase shown after the size.
         phase = {
             SessionState.RAM_ACTIVE: tr("Text0052"),
             SessionState.DISK_TRANSITION: tr("Text0053"),
             SessionState.DISK_ACTIVE: tr("Text0054"),
             SessionState.ERROR: tr("Text0055"),
         }.get(session.state, "")
+        # Mark a recording of the played channel and count background recordings.
         marks = ""
         if session.recording is not None:
             marks += " · ● REC"
@@ -2053,12 +2333,14 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
     # Returns: None.
     # Purpose: Stop playback and close the application cleanly.
     def on_close(self) -> None:
+        # Ask before closing while recordings run.
         recordings = self._recording_sessions()
         if recordings and not messagebox.askokcancel(APP_NAME, tr("Text0096"), parent=self.root):
             return
         # Running recordings are ended and saved before the timeshift goes.
         for session in recordings:
             self._finish_recording(session)
+        # Remember window position, view mode and volume.
         self.close_now_next()
         self.remember_window_position(
             self.root.geometry() if self.window_mode == 1 else self.normal_geometry)
@@ -2068,6 +2350,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
         self.config.save()
         # Program end: wait for the exports, then delete the whole timeshift.
         self.stop(wait_cleanup=True)
+        # Keep the UI responsive while waiting for each export thread.
         if self.exports:
             self.status_var.set(tr("Text0097"))
             for thread, _job in list(self.exports):
@@ -2075,6 +2358,7 @@ class MvTTV(InfoWindowsMixin, ChannelListMixin, WindowGeometryMixin):
                     self.root.update()
                     thread.join(0.1)
             self._poll_exports()
+        # Release the receivers and the timeshift, then close the window.
         self.tuners.shutdown()
         if self.timeshift is not None:
             self.timeshift.shutdown()

@@ -24,11 +24,12 @@ WINDOW_ANCHORS = {
 }
 
 
+# Tk geometry string "WxH+X+Y" (positions may be negative on multi-monitor setups).
 GEOMETRY_RE = re.compile(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
 
 
 # Inputs: geometry, anchor, screen_w, screen_h.
-# Returns: the value produced, or None if this function produces no value.
+# Returns: tuple (width, height, margin_x, margin_y), or None if the geometry cannot be parsed.
 # Purpose: (width, height, margin_x, margin_y): distance of the window corner `anchor` from the same corner of the screen.
 def margins_from_geometry(geometry: str, anchor: str, screen_w: int, screen_h: int):
     """(width, height, margin_x, margin_y): distance of the window corner `anchor`
@@ -37,6 +38,7 @@ def margins_from_geometry(geometry: str, anchor: str, screen_w: int, screen_h: i
     if not match:
         return None
     width, height, x, y = (int(value) for value in match.groups())
+    # Right/bottom anchors measure the distance from the right/bottom screen edge.
     margin_x = screen_w - (x + width) if anchor.endswith("right") else x
     margin_y = screen_h - (y + height) if anchor.startswith("bottom") else y
     return width, height, margin_x, margin_y
@@ -47,6 +49,7 @@ def margins_from_geometry(geometry: str, anchor: str, screen_w: int, screen_h: i
 # Purpose: Convert saved screen-corner distances into the window position and size.
 def geometry_from_margins(width: int, height: int, margin_x: int, margin_y: int,
                           anchor: str, screen_w: int, screen_h: int) -> str:
+    # Right/bottom anchors count the margin back from the right/bottom screen edge.
     x = screen_w - margin_x - width if anchor.endswith("right") else margin_x
     y = screen_h - margin_y - height if anchor.startswith("bottom") else margin_y
     # Keep the title bar reachable if the screen is smaller than when saved.
@@ -62,7 +65,7 @@ class WindowGeometryMixin:
     # ----- compensate window manager position offsets -----------------------
     # Inputs: geometry, offset.
     # Returns: str.
-    # Purpose: Adjust the saved window position to match its screen corner.
+    # Purpose: Subtract the learned window-manager offset from a geometry's position (unparsable input is returned unchanged).
     @staticmethod
     def shifted_geometry(geometry: str, offset: tuple[int, int]) -> str:
         match = GEOMETRY_RE.fullmatch(geometry.strip())
@@ -73,7 +76,7 @@ class WindowGeometryMixin:
 
     # Inputs: none.
     # Returns: tuple[int, int].
-    # Purpose: Read the saved window position and size from the settings.
+    # Purpose: Read the learned window-manager position offset "x,y" from the settings ((0, 0) if invalid).
     def load_window_offset(self) -> tuple[int, int]:
         match = re.fullmatch(r"(-?\d+)\s*,\s*(-?\d+)", self.config.get("window_offset").strip())
         return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
@@ -82,13 +85,15 @@ class WindowGeometryMixin:
     # one and correct the window (once) if they differ.
     # Inputs: attempt.
     # Returns: None.
-    # Purpose: Convert the current window position into saved screen-corner distances.
+    # Purpose: Learn the window manager's position offset, persist it and move the window to the intended spot.
     def calibrate_window_position(self, attempt: int = 0) -> None:
         if self.window_mode != 1:
             return
+        # Wait (up to ~2 s) until the window is mapped; before that the reported position is meaningless.
         if attempt < 10 and not self.root.winfo_ismapped():
             self.root.after(200, lambda: self.calibrate_window_position(attempt + 1))
             return
+        # Measure the deviation between the requested and the actual window position.
         wanted = GEOMETRY_RE.fullmatch(self.intended_geometry.strip())
         actual = GEOMETRY_RE.fullmatch(self.root.geometry().strip())
         if not wanted or not actual:
@@ -98,6 +103,7 @@ class WindowGeometryMixin:
         error_y = int(actual.group(4)) - want_y
         if (error_x == 0 and error_y == 0) or abs(error_x) > 150 or abs(error_y) > 150:
             return                      # exact, or the user moved the window meanwhile
+        # Accumulate the error into the stored offset (clamped to +-150 px), save it and reposition.
         offset_x = max(-150, min(150, self.window_offset[0] + error_x))
         offset_y = max(-150, min(150, self.window_offset[1] + error_y))
         self.window_offset = (offset_x, offset_y)
@@ -120,6 +126,7 @@ class WindowGeometryMixin:
     def initial_geometry(self) -> str:
         size = re.fullmatch(r"(\d+)x(\d+)", self.config.get("window_size").strip())
         margin = re.fullmatch(r"(-?\d+)\s*,\s*(-?\d+)", self.config.get("window_margin").strip())
+        # Prefer the anchor-relative values; fall back to the raw stored geometry string.
         if size and margin:
             return geometry_from_margins(
                 int(size.group(1)), int(size.group(2)), int(margin.group(1)), int(margin.group(2)),
@@ -132,6 +139,7 @@ class WindowGeometryMixin:
     # Purpose: Save the current window position relative to its selected screen corner.
     def remember_window_position(self, geometry: str) -> None:
         self.config.set("window_geometry", geometry)
+        # Additionally store size and corner distances so the position survives screen size changes.
         parsed = margins_from_geometry(geometry, self.window_anchor(),
                                        self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         if parsed:
@@ -144,6 +152,7 @@ class WindowGeometryMixin:
     # Returns: None.
     # Purpose: Maximize or restore the application window.
     def _set_zoomed(self, flag: bool) -> None:
+        # X11 uses the "-zoomed" attribute; other platforms only support state("zoomed").
         try:
             self.root.attributes("-zoomed", flag)
         except tk.TclError:
@@ -171,8 +180,10 @@ class WindowGeometryMixin:
     def set_window_mode(self, mode: int) -> None:
         if mode == self.window_mode:
             return
+        # Remember the normal window geometry so it can be restored later.
         if self.window_mode == 1:
             self.normal_geometry = self.root.geometry()
+        # Switch the WM state; controls are toggled before resizing so the layout settles first.
         if mode == 1:
             self.root.attributes("-fullscreen", False)
             self._set_zoomed(False)
@@ -190,6 +201,7 @@ class WindowGeometryMixin:
             self.root.update_idletasks()
             self.root.attributes("-fullscreen", True)
         self.window_mode = mode
+        # Cancel any pending pointer-hide timer from the previous mode.
         if getattr(self, "_pointer_hide_after_id", None) is not None:
             self.root.after_cancel(self._pointer_hide_after_id)
             self._pointer_hide_after_id = None
@@ -199,12 +211,15 @@ class WindowGeometryMixin:
             self.root.configure(cursor="none" if timeout_ms else "")
         else:
             self.root.configure(cursor="")
+        # Bind the global motion handler only once that re-shows the pointer.
         if mode in (2, 3) and not getattr(self, "_pointer_motion_bound", False):
             self.root.bind_all("<Motion>", self._show_pointer_on_motion, add="+")
             self._pointer_motion_bound = True
         self.root.focus_set()
 
-    # Show the pointer on movement and restart the configured idle timer.
+    # Inputs: _event.
+    # Returns: None.
+    # Purpose: Show the pointer on movement and restart the configured idle timer.
     def _show_pointer_on_motion(self, _event: tk.Event) -> None:
         timeout_ms = self._cursor_timeout_ms()
         if self.window_mode in (2, 3) and timeout_ms:
@@ -215,14 +230,20 @@ class WindowGeometryMixin:
                 timeout_ms, self._hide_pointer_if_idle
             )
 
-    # Return the configured cursor idle delay in milliseconds, or zero when disabled.
+    # Inputs: none.
+    # Returns: int.
+    # Purpose: Return the configured cursor idle delay in milliseconds, or zero when disabled.
     def _cursor_timeout_ms(self) -> int:
+        # Invalid or missing setting falls back to the default of 7 seconds.
         try:
             timeout_s = int(self.config.get("cursor_timeout_s"))
         except (ValueError, TypeError, AttributeError):
             timeout_s = 7
         return max(0, timeout_s) * 1000
 
+    # Inputs: none.
+    # Returns: None.
+    # Purpose: Hide the pointer after the idle timer fired, if still in maximized/fullscreen mode.
     def _hide_pointer_if_idle(self) -> None:
         self._pointer_hide_after_id = None
         if self.window_mode in (2, 3) and self._cursor_timeout_ms() > 0:
@@ -240,6 +261,7 @@ class WindowGeometryMixin:
     # Returns: None.
     # Purpose: Leave full-screen mode when the Escape key is pressed.
     def on_escape(self) -> None:
+        # Undo only the topmost thing: number entry, then overlays, then the window mode.
         if self.number_buffer:
             self.clear_number_buffer()
         elif self.now_next_window is not None:
@@ -268,6 +290,7 @@ class ToolTip:
         self.window: tk.Toplevel | None = None
         self.show_id: str | None = None
         self.hide_id: str | None = None
+        # Start the delay on hover; any leave/click/destroy cancels the tooltip.
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._cancel, add="+")
         widget.bind("<ButtonPress>", self._cancel, add="+")
@@ -290,6 +313,7 @@ class ToolTip:
         text = self.text_provider()
         if not text:
             return
+        # Borderless, always-on-top popup window holding the tooltip label.
         window = tk.Toplevel(self.widget)
         window.wm_overrideredirect(True)
         try:
@@ -299,6 +323,7 @@ class ToolTip:
         tk.Label(window, text=text, background="#ffffe0", foreground="#000000",
                  relief="solid", borderwidth=1, padx=6, pady=2,
                  wraplength=zoom_px(420), justify="left").pack()
+        # Center the tooltip horizontally just above the widget, then auto-hide after the display time.
         window.update_idletasks()
         x = self.widget.winfo_rootx() + (self.widget.winfo_width() - window.winfo_reqwidth()) // 2
         y = self.widget.winfo_rooty() - window.winfo_reqheight() - 4
@@ -319,6 +344,7 @@ class ToolTip:
     # Returns: None.
     # Purpose: Cancel a pending tooltip and hide it if it is visible.
     def _cancel(self, _event: object = None) -> None:
+        # Stop both pending timers (show and auto-hide).
         for attribute in ("show_id", "hide_id"):
             after_id = getattr(self, attribute)
             if after_id is not None:
@@ -327,6 +353,7 @@ class ToolTip:
                 except tk.TclError:
                     pass
                 setattr(self, attribute, None)
+        # Destroy a visible tooltip; the widget may already be gone during shutdown.
         if self.window is not None:
             try:
                 self.window.destroy()
